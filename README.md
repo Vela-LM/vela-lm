@@ -39,42 +39,7 @@ A language model built from scratch. BPE tokenizer, GPT-style Transformer, instr
 
 ## Architecture
 
-![Architecture](docs/architecture.png)
-
-```
-Input Text
-    │
-    ▼
-┌─────────────────┐
-│  BPE Tokenizer  │  trained from scratch, Unicode-aware (EN + VI)
-└─────────────────┘
-    │  token IDs
-    ▼
-┌─────────────────┐
-│    Embedding    │  token embedding + positional embedding
-└─────────────────┘
-    │
-    ▼
-┌─────────────────┐
-│  Transformer    │  N x (Causal Self-Attention + FFN + LayerNorm)
-│    Blocks x N   │
-└─────────────────┘
-    │
-    ▼
-┌─────────────────┐
-│    LM Head      │  linear -> softmax -> next token probability
-└─────────────────┘
-    │
-    │  fine-tuning
-    ▼
-┌─────────────────┐
-│  Instruction    │  SFT on Q&A pairs with chat template
-│  Fine-tuning    │
-└─────────────────┘
-    │
-    ▼
-  Response
-```
+![Architecture](docs/architecture.svg)
 
 ---
 
