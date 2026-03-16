@@ -1,20 +1,29 @@
 ---
 name: Feature request
-about: Suggest an idea for this project
-title: ''
-labels: ''
-assignees: ''
-
+about: Suggest a new feature or improvement
+title: "[FEATURE] "
+labels: enhancement
 ---
 
-**Is your feature request related to a problem? Please describe.**
-A clear and concise description of what the problem is. Ex. I'm always frustrated when [...]
+**Phase / Module**
+Which part of the pipeline does this relate to?
+- [ ] Tokenizer (Phase 1)
+- [ ] Data pipeline (Phase 2)
+- [ ] Model (Phase 3)
+- [ ] Training (Phase 4)
+- [ ] Inference (Phase 5)
+- [ ] SFT (Phase 6)
+- [ ] API (Phase 8)
+- [ ] Other
 
-**Describe the solution you'd like**
-A clear and concise description of what you want to happen.
+**Problem this solves**
+What problem or limitation are you trying to address?
 
-**Describe alternatives you've considered**
-A clear and concise description of any alternative solutions or features you've considered.
+**Proposed solution**
+Describe what you want to add or change.
+
+**Alternatives considered**
+Any other approaches you considered and why you ruled them out.
 
 **Additional context**
-Add any other context or screenshots about the feature request here.
+Any references, papers, or examples that support this feature.
