@@ -1,0 +1,154 @@
+"""
+lm.py — Full autoregressive language model.
+
+Assembles the token embedding, positional embedding, stack of transformer
+blocks, final layer norm, and language model head into a complete model.
+"""
+
+import torch
+import torch.nn as nn
+from typing import Optional, Tuple
+
+from model.transformer import TransformerBlock
+
+# TODO: Add weight tying between token embedding and LM head
+# TODO: Implement gradient checkpointing for memory-efficient training
+# TODO: Add model initialization (e.g., GPT-2-style scaled init)
+# TODO: Support loading from HuggingFace model hub
+
+
+class VelaLM(nn.Module):
+    """
+    Vela Language Model — a decoder-only transformer LM.
+
+    Inputs: token IDs -> transformer stack -> logits over vocabulary.
+    Loss: cross-entropy on next-token prediction.
+    """
+
+    def __init__(
+        self,
+        vocab_size: int,
+        d_model: int = 768,
+        n_layers: int = 12,
+        n_heads: int = 12,
+        d_ff: Optional[int] = None,
+        max_seq_len: int = 2048,
+        dropout: float = 0.1,
+        bias: bool = False,
+        norm_eps: float = 1e-5,
+    ):
+        """
+        Initialize the language model.
+
+        Args:
+            vocab_size: Size of the token vocabulary.
+            d_model: Hidden dimension.
+            n_layers: Number of transformer blocks.
+            n_heads: Number of attention heads per block.
+            d_ff: FFN inner dimension (defaults to 4 * d_model).
+            max_seq_len: Maximum supported sequence length.
+            dropout: Dropout probability.
+            bias: Whether to use bias in attention and FFN.
+            norm_eps: LayerNorm epsilon.
+
+        TODO: Add support for RoPE and remove learned positional embeddings.
+        """
+        super().__init__()
+        self.vocab_size = vocab_size
+        self.d_model = d_model
+        self.max_seq_len = max_seq_len
+
+        self.token_emb = nn.Embedding(vocab_size, d_model)
+        self.pos_emb = nn.Embedding(max_seq_len, d_model)  # TODO: Replace with RoPE
+        self.emb_dropout = nn.Dropout(dropout)
+
+        self.blocks = nn.ModuleList(
+            [
+                TransformerBlock(
+                    d_model=d_model,
+                    n_heads=n_heads,
+                    d_ff=d_ff,
+                    dropout=dropout,
+                    bias=bias,
+                    norm_eps=norm_eps,
+                )
+                for _ in range(n_layers)
+            ]
+        )
+
+        self.norm = nn.LayerNorm(d_model, eps=norm_eps)
+        self.lm_head = nn.Linear(d_model, vocab_size, bias=False)
+
+        # TODO: Tie weights: self.lm_head.weight = self.token_emb.weight
+        self._init_weights()
+
+    def _init_weights(self) -> None:
+        """
+        Initialize model weights.
+
+        TODO: Apply scaled normal init (std = 0.02 / sqrt(2 * n_layers)) to
+              residual projection layers as in GPT-2.
+        """
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.normal_(module.weight, mean=0.0, std=0.02)
+                if module.bias is not None:
+                    nn.init.zeros_(module.bias)
+            elif isinstance(module, nn.Embedding):
+                nn.init.normal_(module.weight, mean=0.0, std=0.02)
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        labels: Optional[torch.Tensor] = None,
+    ) -> Tuple[Optional[torch.Tensor], torch.Tensor]:
+        """
+        Forward pass.
+
+        Args:
+            input_ids: LongTensor of shape (batch, seq_len).
+            attention_mask: Optional mask of shape (batch, seq_len).
+            labels: Optional LongTensor of shape (batch, seq_len) for loss computation.
+                    Positions with value -100 are ignored in the loss.
+
+        Returns:
+            Tuple of (loss, logits):
+                loss: Scalar cross-entropy loss if labels provided, else None.
+                logits: FloatTensor of shape (batch, seq_len, vocab_size).
+
+        TODO: Enable gradient checkpointing via torch.utils.checkpoint.
+        """
+        B, T = input_ids.shape
+        assert T <= self.max_seq_len, f"Sequence length {T} exceeds max {self.max_seq_len}"
+
+        positions = torch.arange(T, device=input_ids.device).unsqueeze(0)  # (1, T)
+        x = self.emb_dropout(self.token_emb(input_ids) + self.pos_emb(positions))
+
+        for block in self.blocks:
+            x = block(x, attention_mask=attention_mask)
+
+        x = self.norm(x)
+        logits = self.lm_head(x)  # (B, T, vocab_size)
+
+        loss = None
+        if labels is not None:
+            # Shift logits and labels for next-token prediction
+            shift_logits = logits[:, :-1, :].contiguous().view(-1, self.vocab_size)
+            shift_labels = labels[:, 1:].contiguous().view(-1)
+            loss = nn.functional.cross_entropy(shift_logits, shift_labels, ignore_index=-100)
+
+        return loss, logits
+
+    def num_parameters(self, trainable_only: bool = True) -> int:
+        """
+        Count model parameters.
+
+        Args:
+            trainable_only: If True, count only trainable parameters.
+
+        Returns:
+            Parameter count as an integer.
+        """
+        params = self.parameters() if not trainable_only else filter(lambda p: p.requires_grad, self.parameters())
+        return sum(p.numel() for p in params)

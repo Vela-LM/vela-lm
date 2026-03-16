@@ -205,3 +205,10 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# VelaLM project-specific
+checkpoints/
+data/raw/
+data/processed/
+*.pyc
+.DS_Store

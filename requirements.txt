@@ -1,0 +1,12 @@
+torch
+transformers
+tokenizers
+fastapi
+uvicorn
+requests
+beautifulsoup4
+lxml
+tqdm
+numpy
+datasets
+accelerate
