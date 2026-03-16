@@ -1,38 +1,54 @@
 ---
 name: Bug report
-about: Create a report to help us improve
-title: ''
-labels: ''
-assignees: ''
-
+about: Report a bug in vela-lm
+title: "[BUG] "
+labels: bug
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+**Phase / Module**
+Which part of the pipeline is affected?
+- [ ] Tokenizer (Phase 1)
+- [ ] Data pipeline (Phase 2)
+- [ ] Model (Phase 3)
+- [ ] Training (Phase 4)
+- [ ] Inference (Phase 5)
+- [ ] SFT (Phase 6)
+- [ ] API (Phase 8)
 
-**To Reproduce**
+**Describe the bug**
+A clear description of what went wrong.
+
+**To reproduce**
 Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+1. Run `...`
+2. With config `...`
+3. See error
 
 **Expected behavior**
-A clear and concise description of what you expected to happen.
+What you expected to happen.
 
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
+**Actual behavior**
+What actually happened. Paste the error message or traceback below.
 
-**Desktop (please complete the following information):**
- - OS: [e.g. iOS]
- - Browser [e.g. chrome, safari]
- - Version [e.g. 22]
+```
+error traceback here
+```
 
-**Smartphone (please complete the following information):**
- - Device: [e.g. iPhone6]
- - OS: [e.g. iOS8.1]
- - Browser [e.g. stock browser, safari]
- - Version [e.g. 22]
+**Environment**
+- Python version:
+- PyTorch version:
+- CUDA version (if applicable):
+- OS:
+- Hardware (CPU / GPU model):
+
+**Config used**
+Paste the relevant config if applicable.
+
+```python
+config = {
+
+}
+```
 
 **Additional context**
-Add any other context about the problem here.
+Any other context, loss curves, or screenshots that might help.
