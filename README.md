@@ -327,7 +327,7 @@ vela-lm/
 ## Quickstart
 
 ```bash
-git clone https://github.com/FlaReS2511/vela-lm.git
+git clone https://github.com/Vela-LM/vela-lm.git
 cd vela-lm
 
 python -m venv .venv
