@@ -25,6 +25,18 @@ A language model built from scratch. BPE tokenizer, GPT-style Transformer, instr
 
 ---
 
+## Team
+ 
+| Name | Role | Responsibilities |
+|------|------|-----------------|
+| **Mai Huu Minh Thong** (Tommy Mai) | Project Lead / ML Engineer | Model architecture, tokenizer, training pipeline, project direction |
+| **Le Trung Hieu** | ML Engineer (NLP) | Model training, NLP experiments, evaluation |
+| **Phan Nhat Tien** | Fullstack Engineer | Web interface, model inference API integration |
+| **Phan Quoc Huy** | Fullstack Engineer | Backend services, AI integration and testing |
+| **Aric Nguyen** | Data Engineer (Advisor) | Data pipeline design, large-scale data processing guidance |
+
+---
+
 ## Architecture
 
 ![Architecture](docs/architecture.png)
