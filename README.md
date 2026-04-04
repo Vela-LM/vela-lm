@@ -5,7 +5,7 @@
 ![License](https://img.shields.io/badge/License-MIT-green)
 ![Status](https://img.shields.io/badge/Status-In%20Progress-yellow)
 
-A language model built from scratch. BPE tokenizer, GPT-style Transformer, instruction fine-tuning. Supports English and Vietnamese.
+A language model built from scratch. Unigram LM tokenizer, GPT-style Transformer, instruction fine-tuning. Supports English and Vietnamese.
 
 > **Goal**: Understand and implement the full LLM pipeline end-to-end, from raw text to a model that can answer questions.
 
@@ -13,7 +13,8 @@ A language model built from scratch. BPE tokenizer, GPT-style Transformer, instr
 
 ## Key Features
 
-- BPE tokenizer implemented from scratch, Unicode-aware, handles Vietnamese diacritics
+- Unigram LM tokenizer implemented from scratch, Unicode-aware, handles Vietnamese diacritics
+- Subword regularization sampling for robust training (Kudo 2018)
 - GPT-style causal Transformer architecture, configurable from 10M to 100M+ parameters
 - Full training pipeline: data collection, tokenizer, pre-training, fine-tuning, inference
 - Instruction fine-tuning (SFT) with chat template for conversational capability
@@ -26,7 +27,7 @@ A language model built from scratch. BPE tokenizer, GPT-style Transformer, instr
 ---
 
 ## Team
- 
+
 | Name | Role | Responsibilities |
 |------|------|-----------------|
 | **Mai Huu Minh Thong** (Tommy Mai) | Project Lead / ML Engineer | Model architecture, tokenizer, training pipeline, project direction |
@@ -179,20 +180,29 @@ Response:
 
 **Milestone**: clean corpus ready, deduplicated, split into train/valid/test
 
-### Phase 1 -- BPE Tokenizer
-- [ ] BPE algorithm (`tokenizer/bpe.py`)
-- [ ] Tokenizer trainer (`tokenizer/trainer.py`)
-- [ ] Unicode-aware, handles Vietnamese diacritics
-- [ ] Special tokens: `<PAD>`, `<BOS>`, `<EOS>`, `<UNK>`, `<|user|>`, `<|assistant|>`
-- [ ] encode / decode / save / load
+### Phase 1 -- Unigram LM Tokenizer
+- [x] Normalizer, Unicode NFC, Vietnamese diacritic handling (`tokenizer/normalizer.py`)
+- [x] Pre-tokenizer, whitespace split with `▁` boundary marker (`tokenizer/pretokenizer.py`)
+- [x] Unigram LM core, Viterbi segmentation + EM training loop (`tokenizer/unigram.py`)
+- [x] Corpus trainer, stream large files, count word frequencies (`tokenizer/trainer.py`)
+- [x] Save / load vocab as JSON (`tokenizer/tokenizer_io.py`)
+- [x] Subword regularization sampler, alpha-controlled sampling (`tokenizer/sampler.py`)
+- [x] Special tokens: `<PAD>`, `<BOS>`, `<EOS>`, `<UNK>`, `<|user|>`, `<|assistant|>`
+- [x] Benchmark: 270k tokens/sec encode, 181k tokens/sec with sampling
 
-**Milestone**: tokenizer trains on corpus, encodes/decodes correctly
+> **Why Unigram LM over BPE**: Unigram uses a probabilistic model (EM algorithm) instead of greedy merging. This produces better segmentation for Vietnamese morphology and enables subword regularization during training, making the model more robust to noise and typos.
+
+**Reference**: Kudo & Richardson (2018) - [SentencePiece](https://arxiv.org/abs/1808.06226), Kudo (2018) - [Subword Regularization](https://arxiv.org/abs/1804.10959)
+
+**Milestone**: tokenizer trains on corpus, encodes/decodes correctly, benchmark verified
 
 ### Phase 2 -- Data Pipeline
-- [ ] Raw corpus loader (`data/dataset.py`)
-- [ ] Sliding window context (input = tokens[i:i+seq_len], label = tokens[i+1:i+seq_len+1])
+- [ ] Special token mapping, token to ID (`data/vocab.py`)
+- [ ] Text encoder, convert text to list of IDs (`data/encoder.py`)
+- [ ] Raw corpus loader with sliding window context (`data/dataset.py`)
+  - input = tokens[i:i+seq_len], label = tokens[i+1:i+seq_len+1]
 - [ ] Padding and attention masking
-- [ ] PyTorch DataLoader
+- [ ] PyTorch DataLoader (`data/dataloader.py`)
 
 **Milestone**: DataLoader returns correct batches, shapes verified
 
@@ -259,11 +269,25 @@ vela-lm/
 │   ├── formatter.py        # output plain text per document
 │   └── sft_scraper.py      # scrape Q&A pairs for SFT
 ├── docs/
-│   └── architecture.png    # architecture diagram
+│   └── architecture.svg    # architecture diagram
 ├── tokenizer/
-│   ├── bpe.py              # BPE algorithm
-│   └── trainer.py          # train tokenizer on corpus
+│   ├── normalizer.py       # Unicode NFC, Vietnamese diacritic handling
+│   ├── pretokenizer.py     # whitespace split, ▁ boundary marker
+│   ├── unigram.py          # Unigram LM: seed vocab, Viterbi, EM, pruning
+│   ├── trainer.py          # stream corpus, count word freqs, train
+│   ├── tokenizer_io.py     # save/load vocab as JSON
+│   ├── sampler.py          # subword regularization sampling
+│   └── tests/
+│       ├── test_normalizer.py
+│       ├── test_pretokenizer.py
+│       ├── test_pipeline.py
+│       ├── test_unigram.py
+│       ├── test_trainer.py
+│       ├── test_sampler.py
+│       └── benchmark.py
 ├── data/
+│   ├── vocab.py            # special tokens, token to ID mapping
+│   ├── encoder.py          # text to ID conversion
 │   ├── dataset.py          # pre-training DataLoader
 │   └── sft_dataset.py      # instruction fine-tuning DataLoader
 ├── model/
@@ -279,7 +303,7 @@ vela-lm/
 │   └── main.py             # FastAPI server
 ├── scripts/
 │   ├── collect_data.py     # run full data collection pipeline
-│   ├── train_tokenizer.py
+│   ├── train_tokenizer.py  # train Unigram LM tokenizer on corpus
 │   ├── train_model.py
 │   └── finetune.py
 ├── checkpoints/            # (gitignored) saved model weights
@@ -364,7 +388,8 @@ python inference/generate.py \
 
 - [Attention Is All You Need](https://arxiv.org/abs/1706.03762) -- Transformer architecture
 - [Language Models are Unsupervised Multitask Learners](https://openai.com/research/language-unsupervised) -- GPT-2
-- [Neural Machine Translation of Rare Words with Subword Units](https://arxiv.org/abs/1508.07909) -- BPE tokenization
+- [SentencePiece: A simple and language independent subword tokenizer](https://arxiv.org/abs/1808.06226) -- Unigram LM tokenizer
+- [Subword Regularization: Improving Neural Network Translation Models](https://arxiv.org/abs/1804.10959) -- Subword sampling
 - [Training language models to follow instructions](https://arxiv.org/abs/2203.02155) -- InstructGPT / SFT
 
 ---
