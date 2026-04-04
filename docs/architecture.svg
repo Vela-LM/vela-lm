@@ -58,8 +58,8 @@
 
 <g class="purple">
   <rect x="190" y="108" width="300" height="56" rx="8" stroke-width="0.5"/>
-  <text class="th" x="340" y="129" text-anchor="middle" dominant-baseline="central">BPE tokenizer</text>
-  <text class="ts" x="340" y="150" text-anchor="middle" dominant-baseline="central">Unicode-aware, EN + VI</text>
+  <text class="th" x="340" y="129" text-anchor="middle" dominant-baseline="central">Unigram LM tokenizer</text>
+  <text class="ts" x="340" y="150" text-anchor="middle" dominant-baseline="central">Unicode-aware, EN + VI, subword sampling</text>
 </g>
 
 <line x1="340" y1="164" x2="340" y2="198" class="arr" marker-end="url(#arrow)"/>
@@ -118,7 +118,7 @@
 <text class="ann" x="596" y="332" text-anchor="start" dominant-baseline="central">4 / 12</text>
 <line class="leader" x1="512" y1="323" x2="594" y2="323"/>
 
-<text class="ann" x="596" y="463" text-anchor="start" dominant-baseline="central">50257 logits</text>
+<text class="ann" x="596" y="463" text-anchor="start" dominant-baseline="central">8K / 32K logits</text>
 <line class="leader" x1="492" y1="470" x2="594" y2="468"/>
 
 <text class="ann" x="340" y="712" text-anchor="middle" dominant-baseline="central">v0.1: 10M params  /  v1.0: 100M params</text>
