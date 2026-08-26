@@ -13,12 +13,15 @@ A language model built from scratch. Unigram LM tokenizer, GPT-style Transformer
 
 ## Key Features
 
+> This is the target feature set. See **Full Pipeline Roadmap** below for what
+> is actually implemented today.
+
 - Unigram LM tokenizer implemented from scratch, Unicode-aware, handles Vietnamese diacritics
 - Subword regularization sampling for robust training (Kudo 2018)
 - GPT-style causal Transformer architecture, configurable from 10M to 100M+ parameters
 - Full training pipeline: data collection, tokenizer, pre-training, fine-tuning, inference
 - Instruction fine-tuning (SFT) with chat template for conversational capability
-- Sampling strategies: greedy, top-k, temperature, repetition penalty
+- Sampling strategies: greedy, top-k, top-p, temperature
 - Data collection pipeline with crawler, cleaner, and deduplication
 - Bilingual support: English and Vietnamese
 - FastAPI inference server with streaming response
@@ -48,10 +51,10 @@ A language model built from scratch. Unigram LM tokenizer, GPT-style Transformer
 
 | Stage | Parameters | Purpose |
 |-------|-----------|---------|
-| **v0.1** | ~10M | Verify full pipeline works end-to-end |
-| **v1.0** | ~100M | Actual conversational capability |
+| **v0.1** | 7.3M | Verify full pipeline works end-to-end |
+| **v1.0** | 135M | Actual conversational capability |
 
-### v0.1 config (pipeline validation, ~10M parameters)
+### v0.1 config (pipeline validation, 7.31M parameters)
 
 ```python
 config = {
@@ -66,7 +69,7 @@ config = {
 # runs on CPU
 ```
 
-### v1.0 config (conversational target, ~100M parameters)
+### v1.0 config (conversational target, 134.9M parameters)
 
 ```python
 config = {
@@ -81,27 +84,31 @@ config = {
 # requires GPU, minimum 8GB VRAM
 ```
 
+> Both counts are exact for the configs above, as reported by `VelaLM.num_parameters()`.
+> The v1.0 figure assumes untied embeddings; tying `lm_head` to `token_emb`
+> (see the TODO in `model/lm.py`) would bring it down to 110.3M.
+
 ---
 
 ## Results
 
 > Results will be updated after training is complete.
 
-### v0.1 (~10M parameters)
+### v0.1 (7.3M parameters)
 
 | Metric | Value |
 |--------|-------|
-| Parameters | ~10M |
+| Parameters | 7,311,872 |
 | Training tokens | TBD |
 | Final perplexity | TBD |
 | Hardware | CPU |
 | Training time | TBD |
 
-### v1.0 (~100M parameters)
+### v1.0 (135M parameters)
 
 | Metric | Value |
 |--------|-------|
-| Parameters | ~100M |
+| Parameters | 134,911,488 |
 | Training tokens | TBD |
 | Final perplexity | TBD |
 | Hardware | TBD |
@@ -187,8 +194,13 @@ Response:
 - [x] Corpus trainer, stream large files, count word frequencies (`tokenizer/trainer.py`)
 - [x] Save / load vocab as JSON (`tokenizer/tokenizer_io.py`)
 - [x] Subword regularization sampler, alpha-controlled sampling (`tokenizer/sampler.py`)
-- [x] Special tokens: `<PAD>`, `<BOS>`, `<EOS>`, `<UNK>`, `<|user|>`, `<|assistant|>`
 - [x] Benchmark: 270k tokens/sec encode, 181k tokens/sec with sampling
+  - Measured on a 500-token vocabulary over short repeated sentences
+    (`tokenizer/tests/benchmark.py`); re-measure on the real corpus before
+    quoting these numbers.
+
+> Special tokens live in Phase 2 (`data/vocab.py`) — the Unigram trainer emits
+> `{token: log-prob}` and has no notion of IDs.
 
 > **Why Unigram LM over BPE**: Unigram uses a probabilistic model (EM algorithm) instead of greedy merging. This produces better segmentation for Vietnamese morphology and enables subword regularization during training, making the model more robust to noise and typos.
 
@@ -197,22 +209,25 @@ Response:
 **Milestone**: tokenizer trains on corpus, encodes/decodes correctly, benchmark verified
 
 ### Phase 2 -- Data Pipeline
-- [ ] Special token mapping, token to ID (`data/vocab.py`)
-- [ ] Text encoder, convert text to list of IDs (`data/encoder.py`)
+- [x] Special tokens `<PAD>` `<BOS>` `<EOS>` `<UNK>` `<|user|>` `<|assistant|>`, token to ID (`data/vocab.py`)
+- [x] Text encoder with Viterbi / sampled segmentation, encode + decode (`data/encoder.py`)
 - [ ] Raw corpus loader with sliding window context (`data/dataset.py`)
-  - input = tokens[i:i+seq_len], label = tokens[i+1:i+seq_len+1]
-- [ ] Padding and attention masking
-- [ ] PyTorch DataLoader (`data/dataloader.py`)
+  - input = tokens[i:i+seq_len], label = **the same slice, unshifted**
+  - `VelaLM.forward` applies the next-token shift itself; shifting in the
+    dataset as well would train the model to predict two tokens ahead
+- [ ] Padding and attention masking in the dataset
+  - the model side is done: `CausalSelfAttention` accepts a `(batch, seq_len)` padding mask
+- [ ] PyTorch DataLoader (`build_pretraining_dataloader` in `data/dataset.py`)
 
 **Milestone**: DataLoader returns correct batches, shapes verified
 
 ### Phase 3 -- Model
-- [ ] Causal multi-head self-attention (`model/attention.py`)
-- [ ] Transformer block: attention + FFN + LayerNorm (`model/transformer.py`)
-- [ ] Full model with embedding and LM head (`model/lm.py`)
-- [ ] Parameter count verification (~10M for v0.1)
+- [x] Causal multi-head self-attention (`model/attention.py`)
+- [x] Transformer block: attention + FFN + LayerNorm (`model/transformer.py`)
+- [x] Full model with embedding and LM head (`model/lm.py`)
+- [x] Parameter count verification (7,311,872 for v0.1)
 
-**Milestone**: forward pass runs, output shape correct, ~10M params confirmed
+**Milestone**: forward pass runs, output shape correct, param count confirmed
 
 ### Phase 4 -- Pre-training
 - [ ] Training loop (`training/trainer.py`)
@@ -224,21 +239,25 @@ Response:
 **Milestone v0.1**: model converges on small corpus, perplexity decreases steadily
 
 ### Phase 5 -- Inference and Sampling
-- [ ] Text generation (`inference/generate.py`)
-- [ ] Greedy decoding
-- [ ] Top-k sampling
-- [ ] Temperature scaling
+- [x] Text generation (`inference/generate.py`)
+- [x] Greedy decoding
+- [x] Top-k sampling
+- [x] Top-p (nucleus) sampling
+- [x] Temperature scaling
 - [ ] Repetition penalty
+- [ ] KV-cache (generation currently recomputes the full context each step)
 
 **Milestone**: model generates coherent text given a prompt
 
 ### Phase 6 -- Supervised Fine-tuning (SFT)
 - [ ] Instruction dataset formatter (`data/sft_dataset.py`)
-- [ ] Chat template:
+- [x] Chat template, implemented as `Encoder.encode_chat` (`data/encoder.py`):
 ```
-<|user|> {question}
-<|assistant|> {answer}
+<|user|> {question} <|assistant|> {answer} <EOS>
 ```
+> `data/sft_dataset.py` still defaults to an Alpaca-style text template.
+> Phase 6 must settle on one; `encode_chat` is the special-token version the
+> rest of the README describes.
 - [ ] Fine-tuning loop (lower LR, fewer epochs than pre-training)
 - [ ] Evaluation on held-out Q&A pairs
 
@@ -248,7 +267,7 @@ Response:
 - [ ] Perplexity on test set
 - [ ] BLEU score on held-out generations
 - [ ] Manual quality check: coherence, relevance, language correctness
-- [ ] Side-by-side comparison: v0.1 (10M) vs v1.0 (100M) on same prompts
+- [ ] Side-by-side comparison: v0.1 (7.3M) vs v1.0 (135M) on same prompts
 
 ### Phase 8 -- API
 - [ ] FastAPI server (`api/main.py`)
@@ -278,18 +297,19 @@ vela-lm/
 │   ├── tokenizer_io.py     # save/load vocab as JSON
 │   ├── sampler.py          # subword regularization sampling
 │   └── tests/
-│       ├── test_normalizer.py
-│       ├── test_pretokenizer.py
-│       ├── test_pipeline.py
 │       ├── test_unigram.py
 │       ├── test_trainer.py
 │       ├── test_sampler.py
-│       └── benchmark.py
+│       ├── test_io.py
+│       ├── benchmark.py
+│       └── fixtures/
 ├── data/
 │   ├── vocab.py            # special tokens, token to ID mapping
-│   ├── encoder.py          # text to ID conversion
+│   ├── encoder.py          # text to ID conversion, encode/decode
 │   ├── dataset.py          # pre-training DataLoader
-│   └── sft_dataset.py      # instruction fine-tuning DataLoader
+│   ├── sft_dataset.py      # instruction fine-tuning DataLoader
+│   └── tests/
+│       └── test_encoder.py
 ├── model/
 │   ├── attention.py        # causal multi-head self-attention
 │   ├── transformer.py      # transformer block
@@ -298,14 +318,17 @@ vela-lm/
 │   ├── trainer.py          # training loop
 │   └── config.py           # hyperparameters
 ├── inference/
-│   └── generate.py         # text generation and sampling
+│   ├── generate.py         # text generation and sampling
+│   └── tests/
+│       └── test_generate.py
 ├── api/
 │   └── main.py             # FastAPI server
 ├── scripts/
 │   ├── collect_data.py     # run full data collection pipeline
 │   ├── train_tokenizer.py  # train Unigram LM tokenizer on corpus
 │   ├── train_model.py
-│   └── finetune.py
+│   ├── finetune.py
+│   └── smoke_test.py       # end-to-end pipeline check on the fixture corpus
 ├── checkpoints/            # (gitignored) saved model weights
 ├── data/raw/               # (gitignored) raw corpus files
 ├── data/processed/         # (gitignored) cleaned and tokenized data
@@ -320,8 +343,8 @@ vela-lm/
 
 | Stage | Minimum | Recommended |
 |-------|---------|-------------|
-| v0.1, 10M parameters | CPU only | Any GPU |
-| v1.0, 100M parameters | 8GB VRAM | 16GB+ VRAM |
+| v0.1, 7.3M parameters | CPU only | Any GPU |
+| v1.0, 135M parameters | 8GB VRAM | 16GB+ VRAM |
 
 ---
 
@@ -336,42 +359,43 @@ source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-Collect and clean data:
+All commands are run as modules from the repository root, so that the packages
+(`tokenizer`, `data`, `model`, ...) resolve:
+
+Check the pipeline end to end on the bundled fixture corpus — trains a tokenizer,
+encodes text, trains a small model, and generates from it in about a minute:
 ```bash
-python scripts/collect_data.py \
-  --source wikipedia-vi \
-  --output data/raw/ \
-  --limit 500mb
+python -m scripts.smoke_test
 ```
 
-Train tokenizer:
+Train the tokenizer on a real corpus:
 ```bash
-python scripts/train_tokenizer.py \
+python -m scripts.train_tokenizer \
   --corpus data/processed/corpus.txt \
   --vocab-size 8000 \
-  --output tokenizer/vocab.json
+  --output tokenizer/artifacts/vocab.json
 ```
 
-Pre-train:
+Run the tests:
 ```bash
-python scripts/train_model.py --config training/config.py
+python -m tokenizer.tests.test_unigram
+python -m tokenizer.tests.test_sampler
+python -m tokenizer.tests.test_io
+python -m tokenizer.tests.test_trainer
+python -m data.tests.test_encoder
+python -m inference.tests.test_generate
 ```
 
-Fine-tune on instructions:
+The remaining entry points exist but are not wired up yet:
+
 ```bash
-python scripts/finetune.py \
-  --checkpoint checkpoints/pretrain_final.pt \
-  --data data/processed/sft_pairs.jsonl
+python -m scripts.collect_data   # Phase 0.5 -- crawl/ modules are stubs
+python -m scripts.train_model    # Phase 4  -- training/trainer.py is a stub
+python -m scripts.finetune       # Phase 6  -- data/sft_dataset.py is a stub
 ```
 
-Generate:
-```bash
-python inference/generate.py \
-  --checkpoint checkpoints/sft_final.pt \
-  --prompt "Xin chao, ban la ai?" \
-  --temperature 0.8 \
-  --top-k 40
-```
+There is no generation CLI yet; use `inference.generate.generate()` directly,
+as `scripts/smoke_test.py` does.
 
 ---
 
