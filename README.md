@@ -92,17 +92,41 @@ config = {
 
 ## Results
 
-> Results will be updated after training is complete.
-
-### v0.1 (7.3M parameters)
+### v0.1 (7.3M parameters) -- Vietnamese Wikipedia
 
 | Metric | Value |
 |--------|-------|
 | Parameters | 7,311,872 |
-| Training tokens | TBD |
-| Final perplexity | TBD |
-| Hardware | CPU |
-| Training time | TBD |
+| Corpus | 495MB cleaned Vietnamese Wikipedia |
+| Training tokens | 105.6M (1.01 epochs) |
+| Final validation loss | 4.1666 |
+| Final validation perplexity | 64.50 |
+| Hardware | RTX 4060, bf16 |
+| Training time | 8m 25s (13,000 steps, ~228k tokens/sec) |
+| Tokenizer | 8,000 Unigram, fertility 1.298 tokens/word |
+
+Validation loss fell monotonically across all 26 evaluations, 6.2998 to 4.1666,
+and was still falling at the last step -- the model is limited by data, not by
+capacity, so more corpus or more epochs would still help.
+
+Final training loss was 4.3594 against a validation loss of 4.1666. Validation
+being *lower* is the dropout gap, not an anomaly: dropout is on while training
+and off while evaluating. At one epoch every token is seen once, so there is
+nothing to memorise and no generalisation gap opens. The same model trained for
+14 epochs on WikiText-2 ended at 3.99 train against 4.10 validation, the gap in
+the other direction.
+
+Perplexity here is not comparable to published WikiText or GPT-2 numbers, or to
+the English run below: it depends entirely on the tokenizer and vocabulary. Use
+it to compare this model against itself across runs, nothing else.
+
+### v0.1 -- WikiText-2, English (pipeline check)
+
+| Metric | Value |
+|--------|-------|
+| Training tokens | 41M (13.8 epochs on 10.4MB) |
+| Final validation perplexity | 60.42 |
+| Training time | 4m 42s |
 
 ### v1.0 (135M parameters)
 
@@ -118,22 +142,44 @@ config = {
 
 ## Sample Generation
 
-> Samples will be updated after SFT is complete.
+From the v0.1 Vietnamese checkpoint. This is a pre-trained model, so it
+continues text rather than answering questions -- that needs Phase 6.
+
+Sampled, `temperature=0.8 top_k=40`:
 
 ```
-Prompt:
-Xin chào, bạn là ai?
+Hà Nội là thủ đô  ->  Hà Nội là thủ đô của Việt Nam Cộng hòa Trung Hoa. Theo
+                      những năm trước năm 1805, Liên minh miền Bắc Việt Nam đã
+                      có nhiều nhà sử học như Việt Nam.
 
-Response:
-(TBD after training)
+Ông sinh năm      ->  Ông sinh năm 1965 tại Trường Đại học Sư phạm An Trường
+                      Đại học Y khoa Quốc gia Hồ Chí Minh.
+
+Năm 1945 , quân đội -> Năm 1945 , quân đội Trung Quốc đã bị bắt giam. Việc quân
+                      Đức đã được giải vây vào lúc đó ông bị giết, bị người Đức
+                      chiếm giữ, và chiếm được đất đai phải rút khỏi
 ```
 
-```
-Prompt:
-What is a transformer model?
+What 7.3M parameters over 105M tokens does learn:
 
-Response:
-(TBD after training)
+- **Diacritics**, without a single error across every sample: `thủ đô`,
+  `chiến tranh`, `lực lượng`, `Cộng hòa`. Syllables are whole tokens, so there
+  is no way for a tone mark to end up on the wrong vowel.
+- **Vietnamese word order**: `thành phố lớn nhất` (noun, adjective,
+  superlative), `con trai của ông`, and the idiom `một trong những`.
+- **Compounds staying whole**: `chiến tranh thế giới thứ hai`,
+  `Việt Nam Cộng hòa`, `Trường Đại học Sư phạm`.
+- **Encyclopedia register**: `Ông sinh năm 1862.`, `Tuy nhiên, sau đó`.
+
+What it does not learn is meaning. `Hà Nội là thủ đô của Việt Nam Cộng hòa
+Trung Hoa` is grammatically flawless and factually three different countries.
+
+Greedy decoding degenerates into loops, which is what the repetition penalty in
+Phase 5 is for:
+
+```
+Việt Nam là  ->  Việt Nam là một trong những người Việt Nam Cộng hòa và Việt Nam
+                 Cộng hòa và Việt Nam Cộng hòa và Việt Nam Cộng hòa và ...
 ```
 
 ---
