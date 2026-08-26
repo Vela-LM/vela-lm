@@ -359,7 +359,10 @@ vela-lm/
 │   ├── train_tokenizer.py  # train Unigram LM tokenizer on corpus
 │   ├── train_model.py
 │   ├── finetune.py
-│   └── smoke_test.py       # end-to-end pipeline check on the fixture corpus
+│   ├── prepare_data.py     # build a corpus from a public dataset
+│   ├── smoke_test.py       # end-to-end pipeline check on the fixture corpus
+│   └── tests/
+│       └── test_prepare_data.py
 ├── checkpoints/            # (gitignored) saved model weights
 ├── data/raw/               # (gitignored) raw corpus files
 ├── data/processed/         # (gitignored) cleaned and tokenized data
@@ -392,6 +395,14 @@ pip install -r requirements.txt
 
 All commands are run as modules from the repository root, so that the packages
 (`tokenizer`, `data`, `model`, ...) resolve:
+
+Build a corpus. Phase 0.5 builds one by crawling, which is the path to the
+10GB+ that v1.0 needs, but the sources listed above are downloadable and v0.1
+only needs a few hundred MB, so pre-training does not have to wait on the crawler:
+```bash
+python -m scripts.prepare_data --source wikitext-2                 # English, ~13MB, quick check
+python -m scripts.prepare_data --source wikipedia-vi --limit-mb 500  # Vietnamese, the real v0.1 corpus
+```
 
 Check the pipeline end to end on the bundled fixture corpus — trains a tokenizer,
 encodes text, trains a small model, and generates from it in about a minute:
@@ -432,6 +443,7 @@ python -m tokenizer.tests.test_io
 python -m tokenizer.tests.test_trainer
 python -m data.tests.test_encoder
 python -m data.tests.test_dataset
+python -m scripts.tests.test_prepare_data
 python -m inference.tests.test_generate
 python -m training.tests.test_trainer
 ```
