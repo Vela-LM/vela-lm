@@ -13,6 +13,9 @@ from typing import List, Optional
 # TODO: Support multiple prompt templates (Alpaca, ChatML, LLaMA-3 chat, etc.)
 # TODO: Add multi-turn conversation support
 # TODO: Implement dynamic batching / padding to max length in batch
+# TODO: Decide between the Alpaca text template below and the special-token
+#       template in Encoder.encode_chat (<|user|> ... <|assistant|> ...). The
+#       README describes the latter; only one of the two should survive.
 
 
 ALPACA_PROMPT_TEMPLATE = (
@@ -90,7 +93,9 @@ class SFTDataset(Dataset):
         Returns:
             Dict with keys:
                 'input_ids': LongTensor of shape (seq_len,)
-                'labels':    LongTensor of shape (seq_len,), -100 on instruction tokens
+                'labels':    LongTensor of shape (seq_len,), a copy of input_ids with
+                             -100 on instruction and padding tokens. Not shifted —
+                             the model shifts internally.
                 'attention_mask': LongTensor of shape (seq_len,)
 
         TODO: Handle truncation when prompt + response exceed seq_len.
