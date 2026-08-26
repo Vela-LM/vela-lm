@@ -1,9 +1,5 @@
-import sys
-import os
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-from sampler import get_all_paths
-from sampler import sample_segment
+from tokenizer.sampler import get_all_paths
+from tokenizer.sampler import sample_segment
 vocab = {
     "▁hello": -2.0,
     "▁hel":   -2.5,

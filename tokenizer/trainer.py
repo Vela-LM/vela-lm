@@ -1,12 +1,9 @@
-import sys
-import os
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
 from collections import Counter
-from normalizer import Normalizer
-from pretokenizer import PreTokenizer
-from unigram import train
-from tokenizer_io import save
+
+from .normalizer import Normalizer
+from .pretokenizer import PreTokenizer
+from .unigram import train
+from .tokenizer_io import save
 
 
 class UnigramTrainer:

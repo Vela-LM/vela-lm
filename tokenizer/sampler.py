@@ -1,20 +1,18 @@
 import math
 import random
-from unigram import viterbi_segment
 
-def sample_segment(
-        word: str,
-        vocab: dict[str, float],
-        alpha: float = 0.1
-) -> list[str]:
-    
-    return[]
+from .unigram import viterbi_segment
+
+# TODO: get_all_paths enumerates every segmentation, which is exponential in
+# word length. Replace with forward-filtering / backward-sampling over the
+# Viterbi lattice (O(n^2)) before running this on a real corpus.
+
 
 def get_all_paths(
         word: str,
         vocab: dict[str, float]
 ) -> list[tuple[list[str], float]]:
-    
+
     n = len(word)
 
     all_paths = [[] for _ in range (n + 1)]
@@ -32,18 +30,18 @@ def get_all_paths(
 
     return all_paths[n]
 
+
 def sample_segment(
     word: str,
     vocab: dict[str, float],
     alpha: float = 0.1
 ) -> list[str]:
-    
     paths = get_all_paths(word, vocab)
 
     if not paths:
         tokens, _ = viterbi_segment(word, vocab)
         return tokens
-    
+
     scores =  [score / alpha for _, score in paths]
 
     max_score = max(scores)
@@ -57,6 +55,5 @@ def sample_segment(
         cumulative += prob
         if r <= cumulative:
             return tokens
-        
 
     return paths[-1][0]

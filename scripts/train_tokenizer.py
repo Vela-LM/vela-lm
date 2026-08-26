@@ -1,69 +1,72 @@
 """
-scripts/train_tokenizer.py — Train the BPE tokenizer on the processed corpus.
+scripts/train_tokenizer.py — Train the Unigram LM tokenizer on the processed corpus.
 
-Reads the pre-training corpus produced by collect_data.py and trains a BPE
-tokenizer, saving vocab and merge artifacts to disk.
+Reads the pre-training corpus produced by collect_data.py and trains a Unigram
+LM tokenizer, saving the vocabulary (token -> log-prob) as JSON.
 
 Usage:
-    python scripts/train_tokenizer.py --corpus-path data/processed --output-dir tokenizer/artifacts
+    python scripts/train_tokenizer.py --corpus data/processed/corpus.txt \
+                                      --vocab-size 8000 \
+                                      --output tokenizer/artifacts/vocab.json
 """
 
 import argparse
+import os
+import sys
 
-from tokenizer.trainer import TokenizerTrainer
+from tokenizer.trainer import UnigramTrainer
+from tokenizer.unigram import viterbi_segment
 
-# TODO: Add support for sentencepiece tokenizer as an alternative backend
-# TODO: Add --vocab-size and --special-tokens CLI arguments
+# TODO: Stream sharded corpora instead of a single file
 # TODO: Log tokenizer statistics (coverage, fertility) after training
 
 
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments."""
-    parser = argparse.ArgumentParser(description="Train a BPE tokenizer for VelaLM.")
+    parser = argparse.ArgumentParser(description="Train a Unigram LM tokenizer for VelaLM.")
     parser.add_argument(
-        "--corpus-path",
+        "--corpus",
         type=str,
-        default="data/processed",
-        help="Path to the processed text corpus (file or directory of shards).",
+        default="data/processed/corpus.txt",
+        help="Path to the processed text corpus file.",
     )
     parser.add_argument(
-        "--output-dir",
+        "--output",
         type=str,
-        default="tokenizer/artifacts",
-        help="Directory to save tokenizer artifacts.",
+        default="tokenizer/artifacts/vocab.json",
+        help="Path to write the trained vocabulary JSON.",
     )
     parser.add_argument(
         "--vocab-size",
         type=int,
-        default=32_000,
+        default=8_000,
         help="Target vocabulary size.",
     )
-    # TODO: Add --special-tokens argument (comma-separated list)
     return parser.parse_args()
 
 
 def main() -> None:
-    """
-    Entry point: parse args, instantiate TokenizerTrainer, and run training.
-
-    TODO: Validate that corpus path exists before starting.
-    TODO: Print vocabulary size and sample encodings after training.
-    """
+    """Entry point: parse args, train the tokenizer, and report a sample encoding."""
     args = parse_args()
 
-    trainer = TokenizerTrainer(
-        vocab_size=args.vocab_size,
-        corpus_path=args.corpus_path,
-        output_dir=args.output_dir,
-    )
+    if not os.path.isfile(args.corpus):
+        sys.exit(f"Corpus file not found: {args.corpus}")
+
+    os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
 
     print(f"Training tokenizer with vocab_size={args.vocab_size} ...")
-    print(f"Corpus path : {args.corpus_path}")
-    print(f"Output dir  : {args.output_dir}")
+    print(f"Corpus : {args.corpus}")
+    print(f"Output : {args.output}")
 
-    trainer.run()
+    trainer = UnigramTrainer(vocab_size=args.vocab_size)
+    vocab = trainer.train_from_file(args.corpus, args.output)
 
-    print("Tokenizer training complete.")
+    print("\nSample encodings:")
+    for word in ["▁hello", "▁xin", "▁chào", "▁transformer"]:
+        tokens, score = viterbi_segment(word, vocab)
+        print(f"  {word:15} -> {tokens}  ({score:.4f})")
+
+    print("\nTokenizer training complete.")
 
 
 if __name__ == "__main__":
