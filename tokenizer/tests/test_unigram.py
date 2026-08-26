@@ -1,4 +1,4 @@
-from tokenizer.unigram import build_seed_vocab, viterbi_segment, compute_loss, em_step, prune_vocab, train
+from tokenizer.unigram import build_seed_vocab, viterbi_segment, compute_loss, em_step, prune_vocab, train, covered_characters
 
 # Test 1: build_seed_vocab
 vocab = build_seed_vocab({"▁hello": 3, "▁world": 2})
@@ -57,5 +57,40 @@ assert all(len(t) == 1 for t in uncapped if t not in capped) or len(capped) < le
 # single char luôn sống sót vì fallback của Viterbi dựa vào chúng
 assert {t for t in uncapped if len(t) == 1} <= set(capped)
 print(f"OK: seed_size chặn vocab ({len(uncapped):,} -> {len(capped):,}), single char được giữ")
+
+# Test 7: character_coverage giu dung phan ky tu pho bien
+#
+# Hoi quy cho bug tren Wikipedia tieng Viet: corpus co 9.945 ky tu khac nhau
+# (chu Han trong tu nguyen Han-Viet, Hangul, Hy Lap...). prune_vocab bao ve moi
+# ky tu don, nen rieng ky tu da vuot vocab_size=8000 -> khong bao gio xuong toi
+# dich, va moi token ghep bi xoa sach. Vocab ra 100% ky tu don, `xin` bi cat
+# thanh ['x','i','n'].
+common = {"▁" + w: 50_000 for w in
+          ["nghien","cuu","khoa","hoc","cong","nghe","thong","tin","nguoi","viet"]}
+rare = {"▁" + chr(0x4E00 + i): 1 for i in range(2000)}
+mixed = {**common, **rare}
+
+assert len(covered_characters(mixed, 1.0)) > 2000        # giu het thi rat nhieu
+narrow = covered_characters(mixed, 0.99)
+assert len(narrow) < 100, len(narrow)                    # 99% chi can vai chuc
+assert "n" in narrow and "g" in narrow
+print(f"OK: character_coverage (1.0 -> {len(covered_characters(mixed, 1.0))} ky tu, 0.99 -> {len(narrow)})")
+
+# Test 8: vocab dat dung target va van con token ghep
+result = train(mixed, vocab_size=2000, num_iterations=30)
+singles = [t for t in result if len(t) == 1]
+assert len(result) <= 2000, len(result)
+assert len(result) - len(singles) > 500, f"chi co {len(result)-len(singles)} token ghep"
+for word in common:
+    assert viterbi_segment(word, result)[0] == [word], viterbi_segment(word, result)[0]
+print(f"OK: vocab {len(result)} = {len(singles)} ky tu + {len(result)-len(singles)} token ghep")
+
+# Test 9: khong the dat target thi bao loi thay vi am tham tra ve vocab hong
+try:
+    train(mixed, vocab_size=10, num_iterations=2)
+    raise AssertionError("expected a ValueError")
+except ValueError as exc:
+    assert "character_coverage" in str(exc)
+print("OK: bao loi khi character_coverage chan mat vocab_size")
 
 print("\nAll tests passed.")
