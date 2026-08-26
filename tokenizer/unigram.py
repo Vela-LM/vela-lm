@@ -30,15 +30,33 @@ def _loss_chunk(items: list[tuple[str, int]]) -> float:
     return sum(viterbi_segment(word, _WORKER_VOCAB)[1] * freq for word, freq in items)
 
 
+# Windows chi co spawn, nen moi worker nhan mot ban sao day du cua vocab qua
+# pipe. Them worker la them mot lan pickle ca trieu entry, va qua mot diem thi
+# chi phi do lan at phan tinh toan tiet kiem duoc. Do tren 1,9 trieu tu,
+# i7-12700KF 20 luong:
+#
+#   workers        1      4      6      8     12     19
+#   seed 1M     1.00x  2.57x  2.80x  2.51x  2.44x  1.93x
+#   seed 200k   1.00x  3.63x  5.01x  6.23x  6.48x  4.68x
+#
+# Diem toi uu dich theo kich thuoc vocab, nhung 8 nam trong khoang 11% cua ca
+# hai va khong can luat thich ung voi nguong tu nghi ra.
+MAX_DEFAULT_WORKERS = 8
+
+# Duoi nguong nay, lap pool va chuyen vocab ton hon phan viec tiet kiem duoc:
+# 60.000 tu voi seed vocab 200.000 do duoc 8 process CHAM gap doi mot process.
+PARALLEL_MIN_WORDS = 1_000_000
+
+
 def _resolve_workers(n_workers: int | None, n_items: int) -> int:
     """
     So process nen dung. Tra ve 1 khi viec qua nho de khoi tra gia khoi tao pool.
     """
     if n_workers is not None:
         return max(1, n_workers)
-    if n_items < 50_000:
+    if n_items < PARALLEL_MIN_WORDS:
         return 1
-    return max(1, (os.cpu_count() or 1) - 1)
+    return max(1, min(MAX_DEFAULT_WORKERS, (os.cpu_count() or 1) - 1))
 
 
 def _chunked(items: list, n_chunks: int) -> list[list]:

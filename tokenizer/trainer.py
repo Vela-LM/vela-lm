@@ -5,7 +5,7 @@ from concurrent.futures import ProcessPoolExecutor
 from .normalizer import Normalizer
 from .pretokenizer import PreTokenizer
 from .tokenizer_io import save
-from .unigram import train
+from .unigram import MAX_DEFAULT_WORKERS, train
 
 # Doc + normalize + pretokenize la phan don nhan cham nhat cua buoc dem tan so:
 # 500MB chay het khoang 6 phut. Cac dong doc lap nhau nen chia theo lo dong la
@@ -69,7 +69,7 @@ class UnigramTrainer:
             return max(1, self.n_workers)
         if corpus_path and os.path.getsize(corpus_path) < self.PARALLEL_MIN_BYTES:
             return 1
-        return max(1, (os.cpu_count() or 1) - 1)
+        return max(1, min(MAX_DEFAULT_WORKERS, (os.cpu_count() or 1) - 1))
 
     def count_word_freqs(self, corpus_path: str, batch_lines: int = 20_000) -> dict[str, int]:
         workers = self._resolve_workers(corpus_path)
