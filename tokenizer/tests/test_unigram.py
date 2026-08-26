@@ -1,8 +1,4 @@
-import sys
-import os
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-from unigram import build_seed_vocab, viterbi_segment, compute_loss, em_step, prune_vocab, train
+from tokenizer.unigram import build_seed_vocab, viterbi_segment, compute_loss, em_step, prune_vocab, train
 
 # Test 1: build_seed_vocab
 vocab = build_seed_vocab({"▁hello": 3, "▁world": 2})

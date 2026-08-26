@@ -9,6 +9,8 @@ import torch
 from torch.utils.data import Dataset, DataLoader
 from typing import Optional, List
 
+from data.encoder import Encoder
+
 # TODO: Implement streaming dataset to avoid loading full corpus into RAM
 # TODO: Add sequence packing to minimize padding waste
 # TODO: Support multi-file shards with shuffle across shards
@@ -19,14 +21,15 @@ class PretrainingDataset(Dataset):
     """
     PyTorch Dataset for autoregressive language model pre-training.
 
-    Loads tokenized sequences and returns (input_ids, labels) pairs
-    where labels are input_ids shifted by one position.
+    Returns (input_ids, labels) pairs where `labels` is a *copy of input_ids,
+    not shifted*. VelaLM.forward does the next-token shift itself, so shifting
+    here as well would train the model to predict two tokens ahead.
     """
 
     def __init__(
         self,
         data_path: str,
-        tokenizer,
+        tokenizer: Encoder,
         seq_len: int = 2048,
         stride: Optional[int] = None,
     ):
@@ -35,7 +38,7 @@ class PretrainingDataset(Dataset):
 
         Args:
             data_path: Path to the JSONL corpus file or shard directory.
-            tokenizer: Tokenizer instance with an `encode` method.
+            tokenizer: Encoder instance (see data/encoder.py).
             seq_len: Maximum sequence length (context window).
             stride: Sliding window stride; defaults to seq_len (no overlap).
 
@@ -73,7 +76,8 @@ class PretrainingDataset(Dataset):
         Returns:
             Dict with keys:
                 'input_ids': LongTensor of shape (seq_len,)
-                'labels':    LongTensor of shape (seq_len,), shifted input_ids
+                'labels':    LongTensor of shape (seq_len,), a copy of input_ids.
+                             Do NOT shift here — the model shifts internally.
 
         TODO: Mask padding tokens in labels with -100.
         """
@@ -83,7 +87,7 @@ class PretrainingDataset(Dataset):
 
 def build_pretraining_dataloader(
     data_path: str,
-    tokenizer,
+    tokenizer: Encoder,
     seq_len: int = 2048,
     batch_size: int = 8,
     num_workers: int = 4,
@@ -94,7 +98,7 @@ def build_pretraining_dataloader(
 
     Args:
         data_path: Path to corpus file or shard directory.
-        tokenizer: Tokenizer instance.
+        tokenizer: Encoder instance.
         seq_len: Sequence length.
         batch_size: Batch size.
         num_workers: Number of DataLoader worker processes.

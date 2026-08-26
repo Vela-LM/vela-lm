@@ -1,9 +1,8 @@
-import sys
-import os
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+import tempfile
+from pathlib import Path
 
-from unigram import train, viterbi_segment
-from tokenizer_io import save, load
+from tokenizer.unigram import train, viterbi_segment
+from tokenizer.tokenizer_io import save, load
 
 word_freqs = {
     "▁hello": 1000,
@@ -14,9 +13,10 @@ word_freqs = {
 
 vocab = train(word_freqs, vocab_size=12)
 
-save(vocab, "vocab_phase2.json")
-
-loaded_vocab  = load("vocab_phase2.json")
+with tempfile.TemporaryDirectory() as tmp:
+    vocab_path = str(Path(tmp) / "vocab.json")
+    save(vocab, vocab_path)
+    loaded_vocab = load(vocab_path)
 
 print("\nViterbi check:")
 test_words = ["▁hello", "▁world", "▁help", "▁hero"]

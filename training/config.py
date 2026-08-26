@@ -122,6 +122,6 @@ def save_config(config, output_path: str) -> None:
         config: A dataclass instance (ModelConfig, TrainingConfig, etc.).
         output_path: Path to write the JSON file.
     """
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     with open(output_path, "w") as f:
         json.dump(asdict(config), f, indent=2)

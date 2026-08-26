@@ -215,3 +215,8 @@ data/processed/
 guide.md
 tempCodeRunnerFile.py
 test_pipeline.py
+
+# tokenizer artifacts
+tokenizer/artifacts/
+/test_vocab.json
+/vocab_phase2.json

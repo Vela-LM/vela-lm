@@ -1,12 +1,9 @@
-import sys
-import os
 import time
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from normalizer import Normalizer
-from pretokenizer import PreTokenizer
-from unigram import train, viterbi_segment
-from trainer import UnigramTrainer
+from tokenizer.normalizer import Normalizer
+from tokenizer.pretokenizer import PreTokenizer
+from tokenizer.unigram import train, viterbi_segment
+from tokenizer.trainer import UnigramTrainer
 
 sentences_en = [
     "hello world this is a test sentence",
@@ -67,7 +64,7 @@ print(f"Speed:         {len(test_sentences) / elapsed:.0f} sentences/sec")
 print(f"Token speed:   {total_tokens / elapsed:.0f} tokens/sec")
 
 print("===================================")
-from sampler import sample_segment
+from tokenizer.sampler import sample_segment
 
 print("\nBenchmarking sampler speed...")
 start = time.time()

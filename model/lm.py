@@ -110,7 +110,8 @@ class VelaLM(nn.Module):
             input_ids: LongTensor of shape (batch, seq_len).
             attention_mask: Optional mask of shape (batch, seq_len).
             labels: Optional LongTensor of shape (batch, seq_len) for loss computation.
-                    Positions with value -100 are ignored in the loss.
+                    Pass an *unshifted* copy of input_ids — the next-token shift is
+                    applied here. Positions with value -100 are ignored in the loss.
 
         Returns:
             Tuple of (loss, logits):

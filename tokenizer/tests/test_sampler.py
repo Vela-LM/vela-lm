@@ -1,9 +1,5 @@
-import sys
-import os
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-from sampler import get_all_paths
-from sampler import sample_segment
+from tokenizer.sampler import get_all_paths
+from tokenizer.sampler import sample_segment
 vocab = {
     "▁hello": -2.0,
     "▁hel":   -2.5,
@@ -15,7 +11,7 @@ vocab = {
 }
 
 
-print("alpha=0.1 (gần Viterbi):")
+print("alpha=0.1 (gần uniform, rất random):")
 results = {}
 for _ in range(10):
     tokens = sample_segment("▁hello", vocab, alpha=0.1)
@@ -24,7 +20,7 @@ for _ in range(10):
 for tokens, count in sorted(results.items(), key=lambda x: x[1], reverse=True):
     print(f"  {count}x {tokens}")
 
-print("\nalpha=1.0 (random hơn):")
+print("\nalpha=1.0 (theo đúng phân phối của model):")
 results = {}
 for _ in range(10):
     tokens = sample_segment("▁hello", vocab, alpha=1.0)
@@ -33,7 +29,7 @@ for _ in range(10):
 for tokens, count in sorted(results.items(), key=lambda x: x[1], reverse=True):
     print(f"  {count}x {tokens}")
 
-    print("alpha=5.0 (rất random):")
+print("\nalpha=5.0 (gần Viterbi):")
 results = {}
 for _ in range(20):
     tokens = sample_segment("▁hello", vocab, alpha=5.0)
