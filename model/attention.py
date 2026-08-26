@@ -5,7 +5,6 @@ Implements scaled dot-product attention with a causal (autoregressive) mask,
 supporting both standard and grouped-query attention (GQA).
 """
 
-import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -40,8 +39,6 @@ class CausalSelfAttention(nn.Module):
             n_heads: Number of attention heads.
             dropout: Dropout probability applied to attention weights.
             bias: Whether to include bias in projection layers.
-
-        TODO: Assert d_model % n_heads == 0.
         """
         super().__init__()
         assert d_model % n_heads == 0, "d_model must be divisible by n_heads"
@@ -49,15 +46,43 @@ class CausalSelfAttention(nn.Module):
         self.d_model = d_model
         self.n_heads = n_heads
         self.head_dim = d_model // n_heads
-        self.scale = math.sqrt(self.head_dim)
         self.dropout = dropout
 
         # Q, K, V projections fused into a single linear layer
         self.qkv_proj = nn.Linear(d_model, 3 * d_model, bias=bias)
         self.out_proj = nn.Linear(d_model, d_model, bias=bias)
-        self.attn_dropout = nn.Dropout(dropout)
 
-        # TODO: Register causal mask as a buffer (triangular mask)
+    def _build_attn_mask(
+        self, attention_mask: torch.Tensor, seq_len: int
+    ) -> torch.Tensor:
+        """
+        Combine the causal mask with a padding mask.
+
+        Args:
+            attention_mask: Boolean/int mask of shape (batch, seq_len), where
+                1 (or True) marks a real token and 0 marks padding.
+            seq_len: Query/key sequence length.
+
+        Returns:
+            Boolean mask of shape (batch, 1, seq_len, seq_len); True means
+            "this query may attend to this key".
+        """
+        device = attention_mask.device
+
+        # (seq_len, seq_len) lower-triangular: position i may see keys j <= i
+        causal = torch.ones(seq_len, seq_len, dtype=torch.bool, device=device).tril()
+
+        # (batch, 1, 1, seq_len): padded keys are never attended to
+        pad = attention_mask.bool().view(-1, 1, 1, seq_len)
+
+        mask = causal.view(1, 1, seq_len, seq_len) & pad
+
+        # A query row that is fully masked makes softmax produce NaN, and that
+        # NaN then spreads through the residual stream to every later position.
+        # Let every position attend to itself so no row is ever empty; padded
+        # positions are excluded from the loss anyway.
+        eye = torch.eye(seq_len, dtype=torch.bool, device=device)
+        return mask | eye.view(1, 1, seq_len, seq_len)
 
     def forward(
         self,
@@ -70,16 +95,19 @@ class CausalSelfAttention(nn.Module):
 
         Args:
             x: Input tensor of shape (batch, seq_len, d_model).
-            attention_mask: Optional boolean mask of shape (batch, seq_len).
-            kv_cache: Optional KV cache dict for incremental decoding.
+            attention_mask: Optional padding mask of shape (batch, seq_len),
+                where 1 marks a real token and 0 marks padding.
+            kv_cache: Not yet supported; see the KV-cache TODO above.
 
         Returns:
             Output tensor of shape (batch, seq_len, d_model).
 
         TODO: Apply RoPE to Q and K before computing attention scores.
-        TODO: Use F.scaled_dot_product_attention when torch >= 2.0.
         TODO: Store updated K, V in kv_cache for autoregressive generation.
         """
+        if kv_cache is not None:
+            raise NotImplementedError("KV-cache is not supported yet")
+
         B, T, C = x.shape
 
         # Project to Q, K, V
@@ -92,10 +120,23 @@ class CausalSelfAttention(nn.Module):
 
         q, k, v = reshape(q), reshape(k), reshape(v)
 
-        # TODO: Implement scaled dot-product attention with causal mask
-        # attn_weights = (q @ k.transpose(-2, -1)) / self.scale
-        # Apply causal mask ...
-        # attn_weights = F.softmax(attn_weights, dim=-1)
-        # out = attn_weights @ v
+        # F.scaled_dot_product_attention already divides by sqrt(head_dim),
+        # so no extra scaling is applied here.
+        dropout_p = self.dropout if self.training else 0.0
 
-        raise NotImplementedError("Attention forward pass not yet implemented")
+        if attention_mask is None:
+            attn_out = F.scaled_dot_product_attention(
+                q, k, v, dropout_p=dropout_p, is_causal=True
+            )
+        else:
+            attn_out = F.scaled_dot_product_attention(
+                q,
+                k,
+                v,
+                attn_mask=self._build_attn_mask(attention_mask, T),
+                dropout_p=dropout_p,
+            )
+
+        # Merge heads back: (B, n_heads, T, head_dim) -> (B, T, d_model)
+        out = attn_out.transpose(1, 2).contiguous().view(B, T, C)
+        return self.out_proj(out)
