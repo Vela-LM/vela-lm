@@ -212,3 +212,6 @@ data/raw/
 data/processed/
 *.pyc
 .DS_Store
+guide.md
+tempCodeRunnerFile.py
+test_pipeline.py

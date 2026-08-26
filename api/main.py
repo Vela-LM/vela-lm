@@ -56,6 +56,7 @@ class CompletionResponse(BaseModel):
 
 class ChatMessage(BaseModel):
     """A single message in a chat conversation."""
+    
 
     role: str = Field(..., description="'user' or 'assistant'.")
     content: str = Field(..., description="Message text.")
