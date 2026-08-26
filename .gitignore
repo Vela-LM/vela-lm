@@ -220,3 +220,6 @@ test_pipeline.py
 tokenizer/artifacts/
 /test_vocab.json
 /vocab_phase2.json
+
+# tokenised corpus cache
+data/.token_cache/

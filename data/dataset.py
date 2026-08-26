@@ -6,8 +6,10 @@ Documents are tokenized once, concatenated into a single flat token stream, and
 served as fixed-length windows over that stream.
 """
 
+import hashlib
 import json
 import os
+import time
 from typing import List, Optional
 
 import torch
@@ -87,6 +89,7 @@ class PretrainingDataset(Dataset):
         seq_len: int = 2048,
         stride: Optional[int] = None,
         add_eos_between_docs: bool = True,
+        cache_dir: Optional[str] = "data/.token_cache",
     ):
         """
         Initialize the pre-training dataset.
@@ -98,6 +101,8 @@ class PretrainingDataset(Dataset):
             stride: Sliding window stride; defaults to seq_len (no overlap).
             add_eos_between_docs: Emit EOS at each document boundary so the
                 model learns where documents end.
+            cache_dir: Where to keep the tokenised stream so later runs skip
+                re-encoding the corpus. None disables caching.
         """
         if seq_len < 2:
             raise ValueError("seq_len must be at least 2 to form a next-token pair")
@@ -107,9 +112,45 @@ class PretrainingDataset(Dataset):
         self.seq_len = seq_len
         self.stride = stride or seq_len
         self.add_eos_between_docs = add_eos_between_docs
+        self.cache_dir = cache_dir
 
         self.tokens: torch.Tensor = torch.empty(0, dtype=torch.int32)
         self._load()
+
+    def _cache_key(self) -> str:
+        """
+        Fingerprint of everything that changes the token stream.
+
+        Covers the corpus files' size and mtime, the vocabulary, and the flags
+        that affect encoding. A stale cache silently training on the wrong
+        tokens would be far worse than re-encoding, so anything that could
+        change the output goes into the key.
+        """
+        parts = [
+            os.path.abspath(self.data_path),
+            str(self.add_eos_between_docs),
+            str(len(self.tokenizer.vocab)),
+        ]
+
+        paths = [self.data_path]
+        if os.path.isdir(self.data_path):
+            paths = sorted(
+                os.path.join(self.data_path, name)
+                for name in os.listdir(self.data_path)
+                if name.endswith(TEXT_SUFFIXES)
+            )
+        for path in paths:
+            stat = os.stat(path)
+            parts.append(f"{path}:{stat.st_size}:{int(stat.st_mtime)}")
+
+        # The vocabulary itself, not just its size: retraining the tokenizer to
+        # the same size produces different IDs for the same text.
+        digest = hashlib.sha256()
+        for token, token_id in sorted(self.tokenizer.vocab.token_to_id.items()):
+            digest.update(f"{token}\t{token_id}\n".encode("utf-8"))
+        parts.append(digest.hexdigest()[:16])
+
+        return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:24]
 
     def _load(self) -> None:
         """
@@ -118,20 +159,50 @@ class PretrainingDataset(Dataset):
         Windows are cut from this stream on access rather than materialised
         here, so overlapping strides cost no extra memory.
         """
+        cache_path = None
+        if self.cache_dir:
+            cache_path = os.path.join(self.cache_dir, f"{self._cache_key()}.pt")
+            if os.path.isfile(cache_path):
+                self.tokens = torch.load(cache_path, weights_only=True)
+                print(f"[dataset] {self.tokens.numel():,} tokens from cache {cache_path}")
+                return
+
         eos_id = self.tokenizer.vocab.eos_id
+        documents = iter_documents(self.data_path)
+        print(f"[dataset] encoding {len(documents):,} documents ...")
 
         stream: List[int] = []
-        for document in iter_documents(self.data_path):
+        started = time.time()
+        # Encoding a large corpus takes minutes and used to print nothing at
+        # all, which is indistinguishable from a hang.
+        report_every = max(1, len(documents) // 20)
+
+        for i, document in enumerate(documents, start=1):
             ids = self.tokenizer.encode(document)
-            if not ids:
-                continue
-            stream.extend(ids)
-            if self.add_eos_between_docs:
-                stream.append(eos_id)
+            if ids:
+                stream.extend(ids)
+                if self.add_eos_between_docs:
+                    stream.append(eos_id)
+
+            if i % report_every == 0 or i == len(documents):
+                elapsed = time.time() - started
+                rate = len(stream) / elapsed if elapsed else 0
+                remaining = (len(documents) - i) / (i / elapsed) if elapsed else 0
+                print(
+                    f"[dataset] {i:,}/{len(documents):,} docs  "
+                    f"{len(stream):,} tokens  {rate:,.0f} tok/s  "
+                    f"~{remaining:.0f}s left",
+                    flush=True,
+                )
 
         # int32 halves the memory of the token stream; __getitem__ casts the
         # window it returns back to int64 for the embedding lookup.
         self.tokens = torch.tensor(stream, dtype=torch.int32)
+
+        if cache_path:
+            os.makedirs(self.cache_dir, exist_ok=True)
+            torch.save(self.tokens, cache_path)
+            print(f"[dataset] cached to {cache_path}")
 
     def __len__(self) -> int:
         """Number of full windows that fit in the token stream."""
@@ -178,6 +249,7 @@ def build_pretraining_dataloader(
     shuffle: bool = True,
     stride: Optional[int] = None,
     drop_last: bool = False,
+    cache_dir: Optional[str] = "data/.token_cache",
 ) -> DataLoader:
     """
     Build a DataLoader for pre-training.
@@ -191,13 +263,16 @@ def build_pretraining_dataloader(
         shuffle: Whether to shuffle samples.
         stride: Sliding window stride; defaults to seq_len (no overlap).
         drop_last: Drop a final short batch.
+        cache_dir: Where to keep the tokenised stream; None disables caching.
 
     Returns:
         Configured DataLoader instance.
 
     TODO: Add a distributed sampler for multi-GPU training.
     """
-    dataset = PretrainingDataset(data_path, tokenizer, seq_len=seq_len, stride=stride)
+    dataset = PretrainingDataset(
+        data_path, tokenizer, seq_len=seq_len, stride=stride, cache_dir=cache_dir
+    )
 
     if len(dataset) == 0:
         raise ValueError(
