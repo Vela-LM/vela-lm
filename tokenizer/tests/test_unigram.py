@@ -77,7 +77,7 @@ assert "n" in narrow and "g" in narrow
 print(f"OK: character_coverage (1.0 -> {len(covered_characters(mixed, 1.0))} ky tu, 0.99 -> {len(narrow)})")
 
 # Test 8: vocab dat dung target va van con token ghep
-result = train(mixed, vocab_size=2000, num_iterations=30)
+result = train(mixed, vocab_size=2000)
 singles = [t for t in result if len(t) == 1]
 assert len(result) <= 2000, len(result)
 assert len(result) - len(singles) > 500, f"chi co {len(result)-len(singles)} token ghep"
@@ -87,10 +87,22 @@ print(f"OK: vocab {len(result)} = {len(singles)} ky tu + {len(result)-len(single
 
 # Test 9: khong the dat target thi bao loi thay vi am tham tra ve vocab hong
 try:
-    train(mixed, vocab_size=10, num_iterations=2)
+    train(mixed, vocab_size=10)
     raise AssertionError("expected a ValueError")
 except ValueError as exc:
     assert "character_coverage" in str(exc)
 print("OK: bao loi khi character_coverage chan mat vocab_size")
+
+# Test 10: vong lap phai chay TOI KHI dat vocab_size, khong dung o so vong co dinh
+#
+# Hoi quy: max_iterations tung la 10 va duoc dung nhu dieu kien dung. Cat 25%
+# moi vong thi tu 414.934 chi xuong duoc 23.368 sau 10 vong — tokenizer tren
+# Wikipedia VI dung o 22.934 token thay vi 8.000, khong bao gi ca.
+wide = {"▁" + w: 20_000 for w in
+        ["mot","hai","ba","bon","nam","sau","bay","tam","chin","muoi",
+         "nghien","cuu","khoa","hoc","cong","nghe","thong","tin","nguoi","viet"]}
+tight = train(wide, vocab_size=200)
+assert len(tight) <= 200, f"dung o {len(tight)}, chua toi 200"
+print(f"OK: chay toi khi dat target ({len(tight)} <= 200)")
 
 print("\nAll tests passed.")

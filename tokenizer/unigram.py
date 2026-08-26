@@ -359,7 +359,7 @@ def prune_vocab(
 def train(
     word_freqs: dict[str, int],
     vocab_size: int,
-    num_iterations: int = 10,
+    max_iterations: int = 100,
     num_sub_iterations: int = 2,
     seed_size: int = 1_000_000,
     character_coverage: float = 0.9995,
@@ -379,6 +379,11 @@ def train(
     vocab_size. Cắt một phát từ hàng trăm nghìn token xuống vài nghìn sẽ xoá
     gần như toàn bộ token ghép và chỉ còn lại ký tự đơn.
 
+    max_iterations: trần an toàn chống lặp vô hạn, KHÔNG phải điều kiện dừng.
+    Vòng lặp chạy tới khi vocab đạt vocab_size. Với shrink_factor 0.75, đi từ
+    ~400k xuống 8k cần khoảng 14 vòng — đặt trần 10 sẽ dừng giữa chừng ở 23k
+    mà không báo gì.
+
     n_workers: số process cho E-step. None = tự chọn theo số CPU, và chạy đơn
     nhân khi corpus nhỏ để khỏi trả giá khởi tạo pool.
     """
@@ -397,8 +402,9 @@ def train(
     print(f"Seed vocab size: {len(vocab)}")
     print(f"Initial loss: {compute_loss(word_freqs, vocab, n_workers):.4f}")
 
-    #2 EM + prune loop
-    for iteration in range(num_iterations):
+    #2 EM + prune loop, chạy tới khi đạt vocab_size
+    reached = False
+    for iteration in range(max_iterations):
         for _ in range(num_sub_iterations):
             vocab = em_step(word_freqs, vocab, protected, n_workers)
 
@@ -406,12 +412,24 @@ def train(
         print(f"Iteration {iteration + 1}: vocab={len(vocab)}, loss={loss:.4f}")
 
         if len(vocab) <= vocab_size:
+            reached = True
             break
 
         # Cắt dần thay vì nhảy thẳng về đích
         step_target = max(vocab_size, int(len(vocab) * shrink_factor))
-        vocab = prune_vocab(word_freqs, vocab, step_target, protected)
+        pruned = prune_vocab(word_freqs, vocab, step_target, protected)
+        if len(pruned) >= len(vocab):
+            # Không cắt thêm được nữa: đã chạm sàn ký tự nền
+            print(f"    Khong the cat them, dung o {len(vocab)}")
+            break
+        vocab = pruned
         print(f"    After prune: vocab={len(vocab)}")
+
+    if not reached and len(vocab) > vocab_size:
+        print(
+            f"CANH BAO: dung o {len(vocab)} token, chua dat vocab_size={vocab_size} "
+            f"sau {max_iterations} vong. Nang max_iterations hoac shrink_factor."
+        )
 
     #3 final EM pass để stabilize log-probs sau lần prune cuối
     for _ in range(num_sub_iterations):
