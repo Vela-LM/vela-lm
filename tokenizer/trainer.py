@@ -7,10 +7,21 @@ from .tokenizer_io import save
 
 
 class UnigramTrainer:
-    def __init__(self, vocab_size: int = 32000):
+    def __init__(
+        self,
+        vocab_size: int = 32000,
+        seed_size: int = 1_000_000,
+        max_word_length: int = 32,
+    ):
+        """
+        vocab_size: kích thước vocab cuối cùng.
+        seed_size: trần số substring của seed vocab (chặn RAM, xem build_seed_vocab).
+        max_word_length: cắt nhỏ chuỗi dài như URL trước khi segment.
+        """
         self.vocab_size = vocab_size
+        self.seed_size = seed_size
         self.normalizer = Normalizer()
-        self.pretokenizer = PreTokenizer()
+        self.pretokenizer = PreTokenizer(max_word_length=max_word_length)
 
     def count_word_freqs(self, corpus_path: str) -> dict[str, int]:
         word_freqs = Counter()
@@ -35,7 +46,7 @@ class UnigramTrainer:
         word_freqs = self.count_word_freqs(corpus_path)
 
         print(f"\nTraining Unigram LM with vocab_size={self.vocab_size}...")
-        vocab = train(word_freqs, self.vocab_size)
+        vocab = train(word_freqs, self.vocab_size, seed_size=self.seed_size)
 
         save(vocab, output_path)
 
