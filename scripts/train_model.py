@@ -5,20 +5,23 @@ Loads configuration, constructs the model and data pipeline,
 and launches the training loop.
 
 Usage:
-    python scripts/train_model.py --config configs/pretrain_small.json
+    python -m scripts.train_model --config configs/v0.1.json
 """
 
 import argparse
+import os
+import sys
+
 import torch
 
-from model.lm import VelaLM
-from training.config import ModelConfig, TrainingConfig, DataConfig, load_config
-from training.trainer import Trainer
 from data.dataset import build_pretraining_dataloader
+from data.encoder import Encoder
+from model.lm import VelaLM
+from training.config import build_configs, save_config
+from training.trainer import Trainer
 
-# TODO: Set random seed for reproducibility
-# TODO: Initialize W&B run if wandb_project is set in config
 # TODO: Support multi-GPU launch via torchrun / accelerate
+# TODO: Allow individual hyperparameter overrides via CLI flags
 
 
 def parse_args() -> argparse.Namespace:
@@ -28,43 +31,66 @@ def parse_args() -> argparse.Namespace:
         "--config",
         type=str,
         default=None,
-        help="Path to a JSON config file. Overrides all defaults.",
+        help="Path to a JSON config file with 'model', 'training' and 'data' sections.",
     )
     parser.add_argument("--resume", type=str, default=None, help="Path to checkpoint to resume from.")
-    # TODO: Allow individual hyperparameter overrides via CLI flags
     return parser.parse_args()
 
 
 def main() -> None:
-    """
-    Main training entry point.
-
-    TODO: Load and merge config from file + CLI overrides.
-    TODO: Build model, dataloader, and trainer; call trainer.train().
-    """
+    """Build the tokenizer, data, model and trainer, then run training."""
     args = parse_args()
+    model_cfg, train_cfg, data_cfg = build_configs(args.config)
 
-    # Load configs (use defaults if no config file provided)
-    model_cfg = ModelConfig()
-    train_cfg = TrainingConfig()
-    data_cfg = DataConfig()
+    if not os.path.isfile(data_cfg.tokenizer_path):
+        sys.exit(
+            f"Tokenizer artifact not found: {data_cfg.tokenizer_path}\n"
+            "Train one first with: python -m scripts.train_tokenizer --corpus <corpus>"
+        )
 
-    if args.config:
-        overrides = load_config(args.config)
-        # TODO: Apply overrides to config dataclasses
+    encoder = Encoder.from_file(data_cfg.tokenizer_path)
 
-    print("Model config :", model_cfg)
-    print("Training config:", train_cfg)
-    print("Data config  :", data_cfg)
+    # The embedding table has to match the tokenizer exactly. A stale
+    # vocab_size in the config would otherwise surface much later as garbage
+    # output or an index error deep in training.
+    if model_cfg.vocab_size != encoder.vocab_size:
+        print(
+            f"[train] config vocab_size={model_cfg.vocab_size} does not match the "
+            f"tokenizer ({encoder.vocab_size}); using the tokenizer's value"
+        )
+        model_cfg.vocab_size = encoder.vocab_size
 
-    # TODO: Instantiate tokenizer
-    tokenizer = None  # TODO: Load from data_cfg.tokenizer_path
+    if train_cfg.seq_len > model_cfg.max_seq_len:
+        sys.exit(
+            f"training seq_len={train_cfg.seq_len} exceeds model max_seq_len="
+            f"{model_cfg.max_seq_len}"
+        )
 
-    # TODO: Build dataloaders
-    # train_loader = build_pretraining_dataloader(...)
-    train_loader = None  # TODO: Remove once implemented
+    print(f"Model config    : {model_cfg}")
+    print(f"Training config : {train_cfg}")
+    print(f"Data config     : {data_cfg}")
 
-    # Build model
+    train_loader = build_pretraining_dataloader(
+        data_cfg.train_data_path,
+        encoder,
+        seq_len=train_cfg.seq_len,
+        batch_size=train_cfg.batch_size,
+        num_workers=train_cfg.num_workers,
+    )
+
+    val_loader = None
+    if data_cfg.val_data_path and os.path.exists(data_cfg.val_data_path):
+        val_loader = build_pretraining_dataloader(
+            data_cfg.val_data_path,
+            encoder,
+            seq_len=train_cfg.seq_len,
+            batch_size=train_cfg.batch_size,
+            num_workers=train_cfg.num_workers,
+            shuffle=False,
+        )
+    else:
+        print(f"[train] no validation data at {data_cfg.val_data_path}, skipping eval")
+
     model = VelaLM(
         vocab_size=model_cfg.vocab_size,
         d_model=model_cfg.d_model,
@@ -74,11 +100,19 @@ def main() -> None:
         max_seq_len=model_cfg.max_seq_len,
         dropout=model_cfg.dropout,
         bias=model_cfg.bias,
+        norm_eps=model_cfg.norm_eps,
     )
     print(f"Model parameters: {model.num_parameters():,}")
 
-    # TODO: Initialize Trainer and call trainer.train()
-    raise NotImplementedError("Training script not yet fully wired up")
+    trainer = Trainer(model, train_loader, train_cfg, val_loader=val_loader)
+    if args.resume:
+        trainer.load_checkpoint(args.resume)
+
+    # Keep the architecture next to the weights so a checkpoint can be rebuilt
+    # without guessing which config produced it.
+    save_config(model_cfg, os.path.join(train_cfg.checkpoint_dir, "model_config.json"))
+
+    trainer.train()
 
 
 if __name__ == "__main__":

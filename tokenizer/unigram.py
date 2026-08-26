@@ -4,29 +4,62 @@ from collections import Counter
 
 def build_seed_vocab(
         word_freqs: dict[str, int],
-        max_length: int = 16
+        max_length: int = 16,
+        seed_size: int = 1_000_000,
+        chunk_size: int = 100_000,
 ) -> dict[str, float]:
     """
-    Tạo vocab ban đầu từ tất cả substrings của corpus.
+    Tạo vocab ban đầu từ substrings của corpus.
     Vocab này to hơn target vocab_size nhiều lần (thường 3-10x),
     sau đó EM + pruning sẽ thu nhỏ dần về target.
 
     word_freqs: {"▁hello": 1000, "▁world": 800, ...}
     returns:    {"▁h": -2.1, "▁he": -1.8, ..., "h": -2.3, ...}
+
+    seed_size giới hạn số substring giữ lại. Đếm hết mọi substring của mọi
+    word rồi mới cắt sẽ ngốn RAM theo kích thước corpus: 100k unique word đã
+    là 2 triệu entry, 5 triệu word thì ~100 triệu entry (~17GB). Thay vào đó
+    counter được prune định kỳ nên RAM bị chặn trên bởi seed_size.
+
+    Với corpus nhỏ (tổng substring chưa chạm ngưỡng prune) kết quả giống hệt
+    như khi đếm hết rồi mới cắt.
     """
 
     # Đếm số lần xuất hiện của từng substring
     # Mỗi substring được đếm nhân với frequency của word chứa nó
     char_freqs = Counter()
 
-    for word, freq in word_freqs.items():
-        # Lấy tất cả substrings có độ dài từ 1 đến max_length
-        # max_length=16 là đủ cho hầu hết morpheme có nghĩa
-        # Giới hạn để tránh memory explosion với corpus lớn
-        for start in range(len(word)):
-            for end in range(start + 1, min(start + max_length + 1, len(word) + 1)):
-                substring = word[start:end]
-                char_freqs[substring] += freq
+    # Ngưỡng prune đặt cao hơn seed_size để substring chưa kịp tích luỹ count
+    # không bị loại oan ngay lần prune đầu.
+    prune_at = seed_size * 4
+    keep_after_prune = seed_size * 2
+
+    def prune(counter: Counter) -> Counter:
+        """Giữ substring phổ biến nhất, single char thì giữ vô điều kiện."""
+        singles = {t: c for t, c in counter.items() if len(t) == 1}
+        top = dict(counter.most_common(keep_after_prune))
+        top.update(singles)  # single char là safety net của fallback
+        return Counter(top)
+
+    items = list(word_freqs.items())
+    for start in range(0, len(items), chunk_size):
+        for word, freq in items[start : start + chunk_size]:
+            # Lấy tất cả substrings có độ dài từ 1 đến max_length
+            # max_length=16 là đủ cho hầu hết morpheme có nghĩa
+            # Giới hạn để tránh memory explosion với corpus lớn
+            for begin in range(len(word)):
+                stop = min(begin + max_length + 1, len(word) + 1)
+                for end in range(begin + 1, stop):
+                    char_freqs[word[begin:end]] += freq
+
+        if len(char_freqs) > prune_at:
+            char_freqs = prune(char_freqs)
+
+    if len(char_freqs) > seed_size:
+        singles = {t: c for t, c in char_freqs.items() if len(t) == 1}
+        kept = dict(char_freqs.most_common(seed_size))
+        kept.update(singles)
+        char_freqs = Counter(kept)
 
     # Tổng toàn bộ counts, dùng để normalize thành xác suất
     total = sum(char_freqs.values())
@@ -218,6 +251,7 @@ def train(
     vocab_size: int,
     num_iterations: int = 10,
     num_sub_iterations: int = 2,
+    seed_size: int = 1_000_000,
 ) -> dict[str, float]:
     """
     Full training loop: EM + pruning cho đến khi đạt vocab_size.
@@ -231,10 +265,13 @@ def train(
     num_sub_iterations: số lần EM chạy trước mỗi lần prune
     Chạy vài lần EM trước khi prune giúp vocab converge
     tốt hơn là prune ngay sau 1 lần EM.
+
+    seed_size: trần số substring của seed vocab, dùng để chặn RAM trên corpus
+    lớn. Xem build_seed_vocab.
     """
 
     #1 seed vocab
-    vocab = build_seed_vocab(word_freqs)
+    vocab = build_seed_vocab(word_freqs, seed_size=seed_size)
     print(f"Seed vocab size: {len(vocab)}")
     print(f"Initial loss: {compute_loss(word_freqs, vocab):.4f}")
 

@@ -5,13 +5,12 @@ Defines dataclasses for model architecture, training, and data pipeline
 hyperparameters. Supports loading from YAML/JSON config files.
 """
 
-from dataclasses import dataclass, field, asdict
-from typing import Optional, List
+from dataclasses import asdict, dataclass, fields
+from typing import Optional
 import json
 import os
 
 # TODO: Add YAML loading support via PyYAML
-# TODO: Validate config fields (e.g., assert n_heads divides d_model)
 # TODO: Add W&B sweep-compatible config serialization
 
 
@@ -88,7 +87,7 @@ class DataConfig:
 
     train_data_path: str = "data/processed/train"
     val_data_path: str = "data/processed/val"
-    tokenizer_path: str = "tokenizer/artifacts"
+    tokenizer_path: str = "tokenizer/artifacts/vocab.json"
 
     # SFT-specific
     sft_data_path: Optional[str] = None
@@ -107,11 +106,84 @@ def load_config(config_path: str) -> dict:
     Returns:
         Dict of configuration values.
 
-    TODO: Merge with defaults and validate all required fields.
     TODO: Add YAML support.
     """
     with open(config_path, "r") as f:
         return json.load(f)
+
+
+def apply_overrides(config, overrides: dict):
+    """
+    Apply a dict of values onto a config dataclass, in place.
+
+    Args:
+        config: A dataclass instance (ModelConfig, TrainingConfig, DataConfig).
+        overrides: Field name to value. Unknown fields are an error rather than
+            a silent no-op, so a typo in a config file does not quietly leave a
+            hyperparameter at its default.
+
+    Returns:
+        The same config instance.
+    """
+    known = {f.name for f in fields(config)}
+    unknown = sorted(set(overrides) - known)
+    if unknown:
+        raise ValueError(
+            f"Unknown {type(config).__name__} field(s): {', '.join(unknown)}"
+        )
+
+    for key, value in overrides.items():
+        setattr(config, key, value)
+    return config
+
+
+def validate_model_config(config: "ModelConfig") -> None:
+    """
+    Check the architecture constraints the model asserts on at runtime.
+
+    Args:
+        config: The ModelConfig to check.
+
+    Raises:
+        ValueError: If the configuration cannot build a valid model.
+    """
+    if config.d_model % config.n_heads != 0:
+        raise ValueError(
+            f"d_model={config.d_model} is not divisible by n_heads={config.n_heads}"
+        )
+    if config.vocab_size < 1:
+        raise ValueError(f"vocab_size must be positive, got {config.vocab_size}")
+    if config.max_seq_len < 2:
+        raise ValueError(f"max_seq_len must be at least 2, got {config.max_seq_len}")
+
+
+def build_configs(config_path: Optional[str] = None):
+    """
+    Build the three config dataclasses, applying a JSON file if given.
+
+    The file is expected to hold up to three sections — "model", "training" and
+    "data" — each a dict of field overrides.
+
+    Args:
+        config_path: Path to a JSON config file, or None for pure defaults.
+
+    Returns:
+        Tuple of (ModelConfig, TrainingConfig, DataConfig).
+    """
+    model_cfg, train_cfg, data_cfg = ModelConfig(), TrainingConfig(), DataConfig()
+
+    if config_path:
+        raw = load_config(config_path)
+        unknown = sorted(set(raw) - {"model", "training", "data"})
+        if unknown:
+            raise ValueError(f"Unknown config section(s): {', '.join(unknown)}")
+
+        apply_overrides(model_cfg, raw.get("model", {}))
+        apply_overrides(train_cfg, raw.get("training", {}))
+        apply_overrides(data_cfg, raw.get("data", {}))
+
+    validate_model_config(model_cfg)
+    return model_cfg, train_cfg, data_cfg
 
 
 def save_config(config, output_path: str) -> None:

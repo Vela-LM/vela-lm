@@ -194,6 +194,7 @@ Response:
 - [x] Corpus trainer, stream large files, count word frequencies (`tokenizer/trainer.py`)
 - [x] Save / load vocab as JSON (`tokenizer/tokenizer_io.py`)
 - [x] Subword regularization sampler, alpha-controlled sampling (`tokenizer/sampler.py`)
+- [x] Bounded memory and no path explosion at corpus scale
 - [x] Benchmark: 270k tokens/sec encode, 181k tokens/sec with sampling
   - Measured on a 500-token vocabulary over short repeated sentences
     (`tokenizer/tests/benchmark.py`); re-measure on the real corpus before
@@ -201,6 +202,22 @@ Response:
 
 > Special tokens live in Phase 2 (`data/vocab.py`) — the Unigram trainer emits
 > `{token: log-prob}` and has no notion of IDs.
+
+**Scaling to a real corpus.** Three things had to change before this could run on
+500MB of crawled text:
+
+| | Before | After |
+|---|---|---|
+| Seed vocabulary | every substring of every word, held at once — 100k unique words is already 2.05M entries, 5M words extrapolates to ~100M entries (~17GB) | counter pruned as it fills, so peak memory is bounded by `--seed-size` instead of by corpus size |
+| Long "words" | the pre-tokenizer splits on whitespace, so one URL becomes a single 60+ character word | `--max-word-length` splits them; only the first piece carries `▁`, so decoding still restores the original |
+| Sampling | enumerated every segmentation, which is `2^(n-1)`: 9.1s for a 24-character word and effectively a hang at 31 | forward-filtering / backward-sampling over the lattice, `O(n^2)`: 0.06ms at 24 characters, 0.09ms at 31 |
+
+The sampler rewrite is exact, not an approximation — its output distribution is
+tested against brute-force enumeration and is within sampling noise of drawing
+from the true distribution directly.
+
+EM itself was never the bottleneck: one `em_step` over 25k unique words takes
+0.2s, so a full `train()` at 5M words extrapolates to roughly 15 minutes.
 
 > **Why Unigram LM over BPE**: Unigram uses a probabilistic model (EM algorithm) instead of greedy merging. This produces better segmentation for Vietnamese morphology and enables subword regularization during training, making the model more robust to noise and typos.
 
@@ -211,13 +228,17 @@ Response:
 ### Phase 2 -- Data Pipeline
 - [x] Special tokens `<PAD>` `<BOS>` `<EOS>` `<UNK>` `<|user|>` `<|assistant|>`, token to ID (`data/vocab.py`)
 - [x] Text encoder with Viterbi / sampled segmentation, encode + decode (`data/encoder.py`)
-- [ ] Raw corpus loader with sliding window context (`data/dataset.py`)
+- [x] Raw corpus loader with sliding window context (`data/dataset.py`)
+  - reads `.txt` / `.jsonl` files or a directory of shards, emits EOS at
+    document boundaries, and windows one flat token stream so overlapping
+    strides cost no extra memory
   - input = tokens[i:i+seq_len], label = **the same slice, unshifted**
   - `VelaLM.forward` applies the next-token shift itself; shifting in the
     dataset as well would train the model to predict two tokens ahead
-- [ ] Padding and attention masking in the dataset
-  - the model side is done: `CausalSelfAttention` accepts a `(batch, seq_len)` padding mask
-- [ ] PyTorch DataLoader (`build_pretraining_dataloader` in `data/dataset.py`)
+- [x] Padding and attention masking
+  - `CausalSelfAttention` accepts a `(batch, seq_len)` padding mask; pre-training
+    windows are always full, so the mask matters for SFT rather than here
+- [x] PyTorch DataLoader (`build_pretraining_dataloader` in `data/dataset.py`)
 
 **Milestone**: DataLoader returns correct batches, shapes verified
 
@@ -230,11 +251,14 @@ Response:
 **Milestone**: forward pass runs, output shape correct, param count confirmed
 
 ### Phase 4 -- Pre-training
-- [ ] Training loop (`training/trainer.py`)
-- [ ] AdamW optimizer + cosine LR schedule with warmup
-- [ ] Gradient clipping
-- [ ] Checkpoint save/load
-- [ ] Loss and perplexity logging (WandB)
+- [x] Training loop (`training/trainer.py`)
+- [x] AdamW optimizer + cosine LR schedule with warmup
+  - weight decay applies to matrices only; biases and LayerNorm gains are exempt
+- [x] Gradient clipping and gradient accumulation
+- [x] Checkpoint save/load, with rotation and resume
+- [x] Loss and perplexity logging, WandB optional (`wandb_project` in the config)
+- [x] Mixed precision on CUDA (`use_amp`, `dtype`)
+- [ ] Multi-GPU via DistributedDataParallel
 
 **Milestone v0.1**: model converges on small corpus, perplexity decreases steadily
 
@@ -298,6 +322,7 @@ vela-lm/
 │   ├── sampler.py          # subword regularization sampling
 │   └── tests/
 │       ├── test_unigram.py
+│       ├── test_pretokenizer.py
 │       ├── test_trainer.py
 │       ├── test_sampler.py
 │       ├── test_io.py
@@ -309,14 +334,20 @@ vela-lm/
 │   ├── dataset.py          # pre-training DataLoader
 │   ├── sft_dataset.py      # instruction fine-tuning DataLoader
 │   └── tests/
-│       └── test_encoder.py
+│       ├── test_encoder.py
+│       └── test_dataset.py
 ├── model/
 │   ├── attention.py        # causal multi-head self-attention
 │   ├── transformer.py      # transformer block
 │   └── lm.py               # full model
 ├── training/
 │   ├── trainer.py          # training loop
-│   └── config.py           # hyperparameters
+│   ├── config.py           # hyperparameters
+│   └── tests/
+│       └── test_trainer.py
+├── configs/
+│   ├── v0.1.json           # 7.3M params, CPU
+│   └── v1.0.json           # 135M params, GPU
 ├── inference/
 │   ├── generate.py         # text generation and sampling
 │   └── tests/
@@ -376,21 +407,39 @@ python -m scripts.train_tokenizer \
   --output tokenizer/artifacts/vocab.json
 ```
 
+`--seed-size` caps the seed substring vocabulary and is what bounds peak memory;
+`--max-word-length` splits URL-like runs before segmentation. See the scaling
+note under Phase 1.
+
+Pre-train:
+```bash
+python -m scripts.train_model --config configs/v0.1.json
+python -m scripts.train_model --config configs/v0.1.json --resume checkpoints/v0.1/step_500.pt
+```
+
+`configs/v0.1.json` and `configs/v1.0.json` hold the two configurations from the
+Scale Roadmap above. A config file has up to three sections — `model`,
+`training` and `data` — and an unknown field is an error rather than a silent
+default, so a typo cannot quietly leave a hyperparameter unset. `vocab_size` is
+always taken from the tokenizer artifact, overriding whatever the config says.
+
 Run the tests:
 ```bash
 python -m tokenizer.tests.test_unigram
+python -m tokenizer.tests.test_pretokenizer
 python -m tokenizer.tests.test_sampler
 python -m tokenizer.tests.test_io
 python -m tokenizer.tests.test_trainer
 python -m data.tests.test_encoder
+python -m data.tests.test_dataset
 python -m inference.tests.test_generate
+python -m training.tests.test_trainer
 ```
 
 The remaining entry points exist but are not wired up yet:
 
 ```bash
 python -m scripts.collect_data   # Phase 0.5 -- crawl/ modules are stubs
-python -m scripts.train_model    # Phase 4  -- training/trainer.py is a stub
 python -m scripts.finetune       # Phase 6  -- data/sft_dataset.py is a stub
 ```
 

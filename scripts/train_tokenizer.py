@@ -19,6 +19,7 @@ from tokenizer.unigram import viterbi_segment
 
 # TODO: Stream sharded corpora instead of a single file
 # TODO: Log tokenizer statistics (coverage, fertility) after training
+# TODO: Use a suffix array for the seed vocabulary, as SentencePiece does
 
 
 def parse_args() -> argparse.Namespace:
@@ -42,6 +43,18 @@ def parse_args() -> argparse.Namespace:
         default=8_000,
         help="Target vocabulary size.",
     )
+    parser.add_argument(
+        "--seed-size",
+        type=int,
+        default=1_000_000,
+        help="Cap on the seed substring vocabulary; bounds peak memory.",
+    )
+    parser.add_argument(
+        "--max-word-length",
+        type=int,
+        default=32,
+        help="Split whitespace runs longer than this (URLs, base64, code).",
+    )
     return parser.parse_args()
 
 
@@ -58,7 +71,11 @@ def main() -> None:
     print(f"Corpus : {args.corpus}")
     print(f"Output : {args.output}")
 
-    trainer = UnigramTrainer(vocab_size=args.vocab_size)
+    trainer = UnigramTrainer(
+        vocab_size=args.vocab_size,
+        seed_size=args.seed_size,
+        max_word_length=args.max_word_length,
+    )
     vocab = trainer.train_from_file(args.corpus, args.output)
 
     print("\nSample encodings:")
