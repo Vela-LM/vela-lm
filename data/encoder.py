@@ -68,9 +68,9 @@ class Encoder:
         tokens: List[str] = []
         for word in self.pretokenizer.pre_tokenize(text):
             if sample:
-                tokens.extend(sample_segment(word, self.vocab.scores, self.sample_alpha))
+                tokens.extend(sample_segment(word, self.vocab.token_scores, self.sample_alpha))
             else:
-                segmented, _ = viterbi_segment(word, self.vocab.scores)
+                segmented, _ = viterbi_segment(word, self.vocab.token_scores)
                 tokens.extend(segmented)
         return tokens
 
@@ -93,7 +93,7 @@ class Encoder:
         Returns:
             List of integer token IDs. Characters outside the vocabulary map to UNK.
         """
-        ids = [self.vocab.id_of(t) for t in self.tokenize(text, sample=sample)]
+        ids = [self.vocab.encode_token(t) for t in self.tokenize(text, sample=sample)]
 
         if add_bos:
             ids.insert(0, self.vocab.bos_id)
@@ -126,7 +126,7 @@ class Encoder:
         for token_id in ids:
             if skip_special and self.vocab.is_special(token_id):
                 continue
-            tokens.append(self.vocab.token_of(token_id))
+            tokens.append(self.vocab.decode_id(token_id))
 
         return "".join(tokens).replace("▁", " ").strip()
 
