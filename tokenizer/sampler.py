@@ -36,13 +36,21 @@ def sample_segment(
     vocab: dict[str, float],
     alpha: float = 0.1
 ) -> list[str]:
+    """
+    Lấy mẫu một segmentation theo P(x)^alpha (Kudo 2018).
+
+    alpha -> 0   : gần uniform, segmentation rất ngẫu nhiên
+    alpha -> inf : gần Viterbi, luôn chọn path tốt nhất
+    """
+
     paths = get_all_paths(word, vocab)
 
     if not paths:
         tokens, _ = viterbi_segment(word, vocab)
         return tokens
 
-    scores =  [score / alpha for _, score in paths]
+    # log P(x)^alpha = alpha * log P(x)
+    scores = [score * alpha for _, score in paths]
 
     max_score = max(scores)
     probs = [math.exp(s - max_score) for s in scores]
