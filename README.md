@@ -211,13 +211,17 @@ Response:
 ### Phase 2 -- Data Pipeline
 - [x] Special tokens `<PAD>` `<BOS>` `<EOS>` `<UNK>` `<|user|>` `<|assistant|>`, token to ID (`data/vocab.py`)
 - [x] Text encoder with Viterbi / sampled segmentation, encode + decode (`data/encoder.py`)
-- [ ] Raw corpus loader with sliding window context (`data/dataset.py`)
+- [x] Raw corpus loader with sliding window context (`data/dataset.py`)
+  - reads `.txt` / `.jsonl` files or a directory of shards, emits EOS at
+    document boundaries, and windows one flat token stream so overlapping
+    strides cost no extra memory
   - input = tokens[i:i+seq_len], label = **the same slice, unshifted**
   - `VelaLM.forward` applies the next-token shift itself; shifting in the
     dataset as well would train the model to predict two tokens ahead
-- [ ] Padding and attention masking in the dataset
-  - the model side is done: `CausalSelfAttention` accepts a `(batch, seq_len)` padding mask
-- [ ] PyTorch DataLoader (`build_pretraining_dataloader` in `data/dataset.py`)
+- [x] Padding and attention masking
+  - `CausalSelfAttention` accepts a `(batch, seq_len)` padding mask; pre-training
+    windows are always full, so the mask matters for SFT rather than here
+- [x] PyTorch DataLoader (`build_pretraining_dataloader` in `data/dataset.py`)
 
 **Milestone**: DataLoader returns correct batches, shapes verified
 
@@ -230,11 +234,14 @@ Response:
 **Milestone**: forward pass runs, output shape correct, param count confirmed
 
 ### Phase 4 -- Pre-training
-- [ ] Training loop (`training/trainer.py`)
-- [ ] AdamW optimizer + cosine LR schedule with warmup
-- [ ] Gradient clipping
-- [ ] Checkpoint save/load
-- [ ] Loss and perplexity logging (WandB)
+- [x] Training loop (`training/trainer.py`)
+- [x] AdamW optimizer + cosine LR schedule with warmup
+  - weight decay applies to matrices only; biases and LayerNorm gains are exempt
+- [x] Gradient clipping and gradient accumulation
+- [x] Checkpoint save/load, with rotation and resume
+- [x] Loss and perplexity logging, WandB optional (`wandb_project` in the config)
+- [x] Mixed precision on CUDA (`use_amp`, `dtype`)
+- [ ] Multi-GPU via DistributedDataParallel
 
 **Milestone v0.1**: model converges on small corpus, perplexity decreases steadily
 
@@ -309,14 +316,20 @@ vela-lm/
 │   ├── dataset.py          # pre-training DataLoader
 │   ├── sft_dataset.py      # instruction fine-tuning DataLoader
 │   └── tests/
-│       └── test_encoder.py
+│       ├── test_encoder.py
+│       └── test_dataset.py
 ├── model/
 │   ├── attention.py        # causal multi-head self-attention
 │   ├── transformer.py      # transformer block
 │   └── lm.py               # full model
 ├── training/
 │   ├── trainer.py          # training loop
-│   └── config.py           # hyperparameters
+│   ├── config.py           # hyperparameters
+│   └── tests/
+│       └── test_trainer.py
+├── configs/
+│   ├── v0.1.json           # 7.3M params, CPU
+│   └── v1.0.json           # 135M params, GPU
 ├── inference/
 │   ├── generate.py         # text generation and sampling
 │   └── tests/
@@ -376,6 +389,18 @@ python -m scripts.train_tokenizer \
   --output tokenizer/artifacts/vocab.json
 ```
 
+Pre-train:
+```bash
+python -m scripts.train_model --config configs/v0.1.json
+python -m scripts.train_model --config configs/v0.1.json --resume checkpoints/v0.1/step_500.pt
+```
+
+`configs/v0.1.json` and `configs/v1.0.json` hold the two configurations from the
+Scale Roadmap above. A config file has up to three sections — `model`,
+`training` and `data` — and an unknown field is an error rather than a silent
+default, so a typo cannot quietly leave a hyperparameter unset. `vocab_size` is
+always taken from the tokenizer artifact, overriding whatever the config says.
+
 Run the tests:
 ```bash
 python -m tokenizer.tests.test_unigram
@@ -383,14 +408,15 @@ python -m tokenizer.tests.test_sampler
 python -m tokenizer.tests.test_io
 python -m tokenizer.tests.test_trainer
 python -m data.tests.test_encoder
+python -m data.tests.test_dataset
 python -m inference.tests.test_generate
+python -m training.tests.test_trainer
 ```
 
 The remaining entry points exist but are not wired up yet:
 
 ```bash
 python -m scripts.collect_data   # Phase 0.5 -- crawl/ modules are stubs
-python -m scripts.train_model    # Phase 4  -- training/trainer.py is a stub
 python -m scripts.finetune       # Phase 6  -- data/sft_dataset.py is a stub
 ```
 
