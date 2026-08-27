@@ -120,6 +120,103 @@ Perplexity here is not comparable to published WikiText or GPT-2 numbers, or to
 the English run below: it depends entirely on the tokenizer and vocabulary. Use
 it to compare this model against itself across runs, nothing else.
 
+### v0.2 (13.9M parameters) -- full Vietnamese Wikipedia
+
+| Metric | v0.1 | v0.2 |
+|--------|------|------|
+| Parameters | 5,263,872 | 13,895,424 |
+| Corpus | 495MB | 1,332MB |
+| Training tokens | 105.6M | 287.2M |
+| Context | 256 | 512 |
+| Pre-training | 8m 25s | 41m 48s |
+| Validation perplexity, pre-trained | 64.50 | **27.43** |
+| Validation perplexity, after SFT | 36.98 | **14.37** |
+
+Same tokenizer and the same validation split, so the two columns compare
+directly. 2.6x the parameters and 2.7x the tokens cut perplexity by 57%, and
+the v0.2 model *before* fine-tuning already beats v0.1 *after* it.
+
+The size was chosen from the data rather than picked. Chinchilla puts the
+optimum near 20 tokens per parameter, and 287.2M tokens against 13.9M
+parameters lands within 3% of that. A 29.5M model was benchmarked first and
+rejected: 76,768 tok/s against 140,233, and it would have wanted 590M tokens.
+
+Raising the context to 512 also recovered most of the SFT data: pairs dropped
+for exceeding the context fell from 18,237 to 2,244, so 63,855 pairs trained
+instead of 47,862.
+
+### Repetition penalty scales with the model
+
+The setting that worked for v0.1 is wrong for v0.2, and the failure is not
+subtle. At `repetition_penalty=1.15`, v0.2 is *worse* than v0.1 despite half
+the perplexity:
+
+```
+Kể tên ba loại trái cây.
+1.15 ->  1. Cây trồng 2. Cây trồng ... 12. Cây trồng 11. Cây trồng   [never stops]
+1.8  ->  1. Cây trồng 2. Thực phẩm 3. Cà phê 4. Rượu 5. Rau
+         7. Cây xanh 8. Cây cam 9. Cây chanh                          [stops]
+```
+
+Lower perplexity means a sharper distribution, so the gap between the best
+token and the rest is larger. A divisive penalty removes a *proportion* of that
+gap, so the same constant strips proportionally less advantage from a confident
+model. The better the model, the harder the penalty has to push. Treat it as a
+per-checkpoint setting, not a constant.
+
+**How far to push it, measured.** Fifteen questions across greetings, facts,
+lists, explanations, creative prompts and arithmetic, greedy, 60 tokens:
+
+| penalty | usable answers | empty | ran on | distinct-3 | mean logprob |
+|---------|---------------|-------|--------|-----------|--------------|
+| 1.0 | 1/15 | 1 | 13 | 0.374 | -0.551 |
+| 1.2 | 5/15 | 1 | 9 | 0.753 | -0.801 |
+| **1.3** | **8/15** | **0** | 7 | 0.888 | **-1.003** |
+| 1.5 | 8/15 | 0 | 7 | 0.956 | -1.343 |
+| 1.8 | 7/15 | 2 | 6 | 1.000 | -1.851 |
+| 2.5 | 7/15 | 2 | 6 | 1.000 | -2.010 |
+
+"Usable" excludes answers that terminate in under five tokens. "Mean logprob"
+is what the model assigns to its own output *without* the penalty applied --
+a proxy for how natural the text is, and the price paid for diversity.
+
+**1.3 is the setting.** Usable answers peak at 1.3-1.5 and fall again at 1.8,
+and the reason is a trap worth naming: past 1.5 the model starts returning
+*empty* answers. The penalty pushes down every token that already appeared, and
+EOS never appears in a prompt, so it is the one token never penalised. Raise the
+penalty far enough and EOS wins by default -- termination rate goes up while
+answer quality goes down. A metric that only counts "did it stop" reports that
+as an improvement.
+
+Between 1.3 and 1.5, both give 8/15, but 1.3 costs less fluency (-1.003 against
+-1.343) and it shows:
+
+```
+1.3 -> Mùa thu là một ngày đẹp trời, với những cơn gió mạnh và đầy sức sống.
+1.5 -> Mùa xuân là ngày sinh nhật của người dân địa phương và đã trải qua
+       nhiều khó khăn trong việc tìm kiếm những gì họ đang làm.
+```
+
+Asked for a sentence about autumn, 1.3 writes about autumn and 1.5 drifts to
+spring and then to something else entirely.
+
+Some prompts stay broken at every setting. `Kể tên ba loại trái cây` repeats one
+item until 1.8, which is exactly where other prompts start collapsing to empty.
+One decoding constant does not fix a model this small.
+
+### What still does not work
+
+Knowledge. `Thủ đô của Việt Nam là gì?` answers `Thủ đô của Việt Nam là thủ đô
+của Việt Nam` -- grammatical, empty. At a higher penalty it reaches
+`thủ phủ của nước này bao gồm các thành phố lớn như Hà Nội`, which at least
+names the right city, but cannot state the fact plainly.
+
+13.9M parameters is roughly 3.5MB of storage at the rough industry figure of
+two bits per parameter, and Vietnamese grammar, spelling, diacritics and
+sentence structure compete for the same space. Halving perplexity did not
+change this and more of the same will not either. Reliable factual answers
+start somewhere above a billion parameters.
+
 ### v0.1 -- WikiText-2, English (pipeline check)
 
 | Metric | Value |
@@ -320,16 +417,63 @@ EM itself was never the bottleneck: one `em_step` over 25k unique words takes
 **Milestone**: model generates coherent text given a prompt
 
 ### Phase 6 -- Supervised Fine-tuning (SFT)
-- [ ] Instruction dataset formatter (`data/sft_dataset.py`)
+- [x] Instruction dataset formatter (`data/sft_dataset.py`)
 - [x] Chat template, implemented as `Encoder.encode_chat` (`data/encoder.py`):
 ```
 <|user|> {question} <|assistant|> {answer} <EOS>
 ```
-> `data/sft_dataset.py` still defaults to an Alpaca-style text template.
-> Phase 6 must settle on one; `encode_chat` is the special-token version the
-> rest of the README describes.
-- [ ] Fine-tuning loop (lower LR, fewer epochs than pre-training)
-- [ ] Evaluation on held-out Q&A pairs
+> Settled on the special-token template rather than an Alpaca-style text one.
+> The special tokens have reserved IDs, so nothing in a corpus can collide with
+> them, and they cost one token each instead of a dozen.
+- [x] Prompt masking: only response tokens contribute to the loss
+- [x] Fine-tuning loop (`scripts/finetune.py`, lower LR, weights-only load)
+- [x] Instruction data (`python -m scripts.prepare_data --source bactrian-vi`)
+- [x] Evaluation on held-out Q&A pairs
+
+**Result.** 47,862 pairs from Bactrian-X vi over 3 epochs, 8,976 steps in 201
+seconds on the RTX 4060. Validation loss 4.0587 to 3.6105, perplexity 57.90 to
+36.98. 28% of the pairs were dropped for exceeding seq_len=256, which is v0.1's
+whole context; v1.0 at 1024 keeps nearly all of them.
+
+The model now answers instead of continuing:
+
+```
+Xin chào, bạn là ai?     ->  Tôi không có thông tin về một người bạn.
+                             [11 tokens, stopped on EOS]
+Kể tên ba loại trái cây.  ->  1. Cây xanh 2. Cây xanh 3. Cây xanh
+                             [13 tokens, stopped on EOS]
+```
+
+Three of four test questions terminate themselves rather than running to the
+token limit, and the numbered-list format comes straight from the instruction
+data. What it does not gain is knowledge: asked for Vietnam's capital it
+answers `Thành phố Hồ Chí Minh là thành phố lớn nhất thế giới với dân số khoảng
+2 triệu người` -- wrong city, wrong claim, wrong number, right shape. SFT
+teaches the form of an answer in three minutes; the content has to come from
+pre-training scale.
+
+The embedding norms show the mechanism. `<|assistant|>` moves from 0.2537 to
+0.3009, up 18.6%, while `<|user|>` and ordinary tokens drift *down* slightly
+under weight decay. Neither special token is ever a prediction target -- both
+sit in the masked prompt -- but `<|assistant|>` is the last token the model sees
+before it has to produce an answer, so it collects gradient through the
+embedding from every response token that follows. `<|user|>` sits at position 0,
+too far from the supervised positions for its signal to outrun the decay. The
+template works because that one vector climbed out of the noise.
+
+> **Why SFT is needed, measured.** The pre-trained model writes fluent
+> Vietnamese but continues text rather than answering. Asked `Hà Nội ở đâu?` it
+> replies `ông là người có thể làm quan trọng trong việc. Ông cũng là một người
+> con trai của nhà vua Lê` -- it sees a question mark and switches to
+> encyclopedia biography, the only register it has read.
+>
+> Wrapping the question in the chat template changes nothing, and the embedding
+> norms say why. After 13,000 pre-training steps, `<EOS>` sits at 0.4730 and
+> `<UNK>` at 0.4082, both near the 0.4492 average of ordinary tokens, because
+> both appear in the corpus. `<|user|>` and `<|assistant|>` sit at 0.2679 and
+> 0.2537 -- *below* their 0.32 initialisation, because they never appeared, so
+> they received no gradient while AdamW's decoupled weight decay shrank them
+> every step. The template is two decayed noise vectors until SFT trains them.
 
 **Milestone**: model responds to questions in correct format
 
