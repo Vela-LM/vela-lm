@@ -227,7 +227,11 @@ class PretrainingDataset(Dataset):
             cache_dir: Where to keep the tokenised stream so later runs skip
                 re-encoding the corpus. None disables caching.
             n_workers: Processes to encode with. None picks a default from the
-                core count; 1 forces the single-process path.
+                core count; 1 forces the single-process path. Workers are
+                spawned on Windows, so any script that constructs this with
+                more than one worker needs an `if __name__ == "__main__":`
+                guard -- without it each worker re-imports the caller and the
+                pool deadlocks on creation.
         """
         if seq_len < 2:
             raise ValueError("seq_len must be at least 2 to form a next-token pair")
