@@ -245,7 +245,7 @@ continues text rather than answering questions -- that needs Phase 6.
 Sampled, `temperature=0.8 top_k=40`:
 
 ```
-Hà Nội là thủ đô  ->  Hà Nội là thủ đô của Việt Nam Cộng hòa Trung Hoa. Theo
+Hà Nội là thủ đô  ->  Hà Nội là thủ đô của Việt Nam. Theo
                       những năm trước năm 1805, Liên minh miền Bắc Việt Nam đã
                       có nhiều nhà sử học như Việt Nam.
 
