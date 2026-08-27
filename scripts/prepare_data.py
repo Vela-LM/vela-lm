@@ -71,6 +71,20 @@ SOURCES = {
         "text_field": "text",
         "note": "English Wikipedia, very large. Use --limit-mb.",
     },
+    "fineweb-vi": {
+        "dataset": "HuggingFaceFW/fineweb-2",
+        "config": "vie_Latn",
+        "split": "train",
+        "text_field": "text",
+        "note": "Vietnamese web crawl, filtered and deduped. Tens of GB; use --limit-mb.",
+    },
+    "fineweb-edu": {
+        "dataset": "HuggingFaceFW/fineweb-edu",
+        "config": "sample-10BT",
+        "split": "train",
+        "text_field": "text",
+        "note": "English, education-filtered web text. ~10B tokens; use --limit-mb.",
+    },
 }
 
 # Wikipedia section headings and the leftover markup that survives extraction.
@@ -242,6 +256,14 @@ def parse_args() -> argparse.Namespace:
         "--limit-mb", type=float, default=None, help="Stop after roughly this many MB of text."
     )
     parser.add_argument(
+        "--name",
+        type=str,
+        default="corpus",
+        help="Basename for the shard written into train/ and val/ (default: corpus). "
+             "Give each source its own name to mix several into one directory; "
+             "iter_documents reads a directory as all its shards.",
+    )
+    parser.add_argument(
         "--val-fraction", type=float, default=0.01, help="Fraction of documents held out for validation."
     )
     parser.add_argument(
@@ -313,8 +335,8 @@ def main() -> None:
     os.makedirs(train_dir, exist_ok=True)
     os.makedirs(val_dir, exist_ok=True)
 
-    train_path = os.path.join(train_dir, "corpus.txt")
-    val_path = os.path.join(val_dir, "corpus.txt")
+    train_path = os.path.join(train_dir, f"{args.name}.txt")
+    val_path = os.path.join(val_dir, f"{args.name}.txt")
 
     limit_bytes = int(args.limit_mb * 1e6) if args.limit_mb else None
     # Deterministic split: every Nth document goes to validation. No shuffling,
