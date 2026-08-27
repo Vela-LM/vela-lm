@@ -331,7 +331,38 @@ EM itself was never the bottleneck: one `em_step` over 25k unique words takes
 - [x] Prompt masking: only response tokens contribute to the loss
 - [x] Fine-tuning loop (`scripts/finetune.py`, lower LR, weights-only load)
 - [x] Instruction data (`python -m scripts.prepare_data --source bactrian-vi`)
-- [ ] Evaluation on held-out Q&A pairs
+- [x] Evaluation on held-out Q&A pairs
+
+**Result.** 47,862 pairs from Bactrian-X vi over 3 epochs, 8,976 steps in 201
+seconds on the RTX 4060. Validation loss 4.0587 to 3.6105, perplexity 57.90 to
+36.98. 28% of the pairs were dropped for exceeding seq_len=256, which is v0.1's
+whole context; v1.0 at 1024 keeps nearly all of them.
+
+The model now answers instead of continuing:
+
+```
+Xin chào, bạn là ai?     ->  Tôi không có thông tin về một người bạn.
+                             [11 tokens, stopped on EOS]
+Kể tên ba loại trái cây.  ->  1. Cây xanh 2. Cây xanh 3. Cây xanh
+                             [13 tokens, stopped on EOS]
+```
+
+Three of four test questions terminate themselves rather than running to the
+token limit, and the numbered-list format comes straight from the instruction
+data. What it does not gain is knowledge: asked for Vietnam's capital it
+answers `Thành phố Hồ Chí Minh là thành phố lớn nhất thế giới với dân số khoảng
+2 triệu người` -- wrong city, wrong claim, wrong number, right shape. SFT
+teaches the form of an answer in three minutes; the content has to come from
+pre-training scale.
+
+The embedding norms show the mechanism. `<|assistant|>` moves from 0.2537 to
+0.3009, up 18.6%, while `<|user|>` and ordinary tokens drift *down* slightly
+under weight decay. Neither special token is ever a prediction target -- both
+sit in the masked prompt -- but `<|assistant|>` is the last token the model sees
+before it has to produce an answer, so it collects gradient through the
+embedding from every response token that follows. `<|user|>` sits at position 0,
+too far from the supervised positions for its signal to outrun the decay. The
+template works because that one vector climbed out of the noise.
 
 > **Why SFT is needed, measured.** The pre-trained model writes fluent
 > Vietnamese but continues text rather than answering. Asked `Hà Nội ở đâu?` it
