@@ -122,8 +122,19 @@ def main() -> None:
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
 
-    model = VelaLM(model_cfg).to(device)
-    n_params = sum(p.numel() for p in model.parameters())
+    model = VelaLM(
+        vocab_size=model_cfg.vocab_size,
+        d_model=model_cfg.d_model,
+        n_layers=model_cfg.n_layers,
+        n_heads=model_cfg.n_heads,
+        d_ff=model_cfg.d_ff,
+        max_seq_len=model_cfg.max_seq_len,
+        dropout=model_cfg.dropout,
+        bias=model_cfg.bias,
+        norm_eps=model_cfg.norm_eps,
+        tie_weights=model_cfg.tie_weights,
+    ).to(device)
+    n_params = model.num_parameters()
     # Tied weights are one tensor counted once by parameters(); report both so
     # the Chinchilla arithmetic downstream uses the right number.
     print(f"[probe] {torch.cuda.get_device_name(device)}")
