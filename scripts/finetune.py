@@ -15,6 +15,8 @@ import json
 import os
 import sys
 
+import torch
+
 from data.encoder import Encoder
 from data.sft_dataset import build_sft_dataloader
 from model.lm import VelaLM
@@ -49,28 +51,54 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def load_model_config(checkpoint: str, config_path: str) -> ModelConfig:
+def infer_tie_weights(state: dict) -> bool:
+    """
+    Work out whether a checkpoint was trained with tied weights.
+
+    Args:
+        state: The checkpoint's model state_dict.
+
+    Returns:
+        True if the embedding and LM head hold the same values.
+
+    Checkpoints written before tie_weights existed have no record of it, so
+    their sidecar config silently picks up today's default. Reading it off the
+    weights themselves cannot go stale.
+    """
+    head, emb = state.get("lm_head.weight"), state.get("token_emb.weight")
+    if head is None or emb is None or head.shape != emb.shape:
+        return False
+    return torch.equal(head, emb)
+
+
+def load_model_config(checkpoint: str, config_path: str, state: dict) -> ModelConfig:
     """
     Rebuild the architecture the checkpoint was trained with.
 
     Args:
         checkpoint: Path to the checkpoint file.
         config_path: Optional explicit config file.
+        state: The checkpoint's model state_dict, used to settle tie_weights.
 
     Returns:
         A ModelConfig matching the checkpoint.
     """
     if config_path:
-        return build_configs(config_path)[0]
+        cfg = build_configs(config_path)[0]
+    else:
+        # save_config writes this next to every checkpoint precisely so the
+        # architecture does not have to be guessed here.
+        sidecar = os.path.join(os.path.dirname(checkpoint), "model_config.json")
+        if not os.path.isfile(sidecar):
+            sys.exit(f"No model_config.json beside {checkpoint}; pass --config.")
+        with open(sidecar, encoding="utf-8") as f:
+            cfg = apply_overrides(ModelConfig(), json.load(f))
 
-    # save_config writes this next to every checkpoint precisely so the
-    # architecture does not have to be guessed here.
-    sidecar = os.path.join(os.path.dirname(checkpoint), "model_config.json")
-    if not os.path.isfile(sidecar):
-        sys.exit(f"No model_config.json beside {checkpoint}; pass --config.")
-
-    with open(sidecar, encoding="utf-8") as f:
-        return apply_overrides(ModelConfig(), json.load(f))
+    tied = infer_tie_weights(state)
+    if tied != cfg.tie_weights:
+        print(f"[finetune] checkpoint has tie_weights={tied}; using that")
+        cfg.tie_weights = tied
+    return cfg
 
 
 def main() -> None:
@@ -82,7 +110,10 @@ def main() -> None:
     if not os.path.isfile(args.tokenizer):
         sys.exit(f"Tokenizer not found: {args.tokenizer}")
 
-    model_cfg = load_model_config(args.checkpoint, args.config)
+    state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)["model"]
+    model_cfg = load_model_config(args.checkpoint, args.config, state)
+    del state
+
     encoder = Encoder.from_file(args.tokenizer)
 
     if model_cfg.vocab_size != encoder.vocab_size:

@@ -64,4 +64,16 @@ for _ in range(200):
 assert step_loss.item() < first / 10, (first, step_loss.item())
 print(f"OK: tied model trains ({first:.3f} -> {step_loss.item():.4f})")
 
+# Test 6: tying can be read back off a checkpoint.
+#
+# Checkpoints written before tie_weights existed carry no record of it, so
+# their sidecar config picks up whatever today's default happens to be. The
+# weights themselves cannot go stale.
+from scripts.finetune import infer_tie_weights  # noqa: E402
+
+assert infer_tie_weights(tied.state_dict()) is True
+assert infer_tie_weights(untied.state_dict()) is False
+assert infer_tie_weights({}) is False
+print("OK: tie_weights inferred from a state_dict")
+
 print("\nAll tests passed.")
