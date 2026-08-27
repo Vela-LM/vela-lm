@@ -158,20 +158,51 @@ Kể tên ba loại trái cây.
          7. Cây xanh 8. Cây cam 9. Cây chanh                          [stops]
 ```
 
-Three of six questions terminated at 1.15; three of three at 1.8.
-
 Lower perplexity means a sharper distribution, so the gap between the best
 token and the rest is larger. A divisive penalty removes a *proportion* of that
 gap, so the same constant strips proportionally less advantage from a confident
-model. The better the model, the harder the penalty has to push:
+model. The better the model, the harder the penalty has to push. Treat it as a
+per-checkpoint setting, not a constant.
 
-| model | validation perplexity | usable penalty |
-|-------|----------------------|----------------|
-| v0.1 | 36.98 | ~1.15 |
-| v0.2 | 14.37 | ~1.8 |
+**How far to push it, measured.** Fifteen questions across greetings, facts,
+lists, explanations, creative prompts and arithmetic, greedy, 60 tokens:
 
-Treat it as a per-model setting, not a constant. The number quoted for one
-checkpoint does not transfer to the next one.
+| penalty | usable answers | empty | ran on | distinct-3 | mean logprob |
+|---------|---------------|-------|--------|-----------|--------------|
+| 1.0 | 1/15 | 1 | 13 | 0.374 | -0.551 |
+| 1.2 | 5/15 | 1 | 9 | 0.753 | -0.801 |
+| **1.3** | **8/15** | **0** | 7 | 0.888 | **-1.003** |
+| 1.5 | 8/15 | 0 | 7 | 0.956 | -1.343 |
+| 1.8 | 7/15 | 2 | 6 | 1.000 | -1.851 |
+| 2.5 | 7/15 | 2 | 6 | 1.000 | -2.010 |
+
+"Usable" excludes answers that terminate in under five tokens. "Mean logprob"
+is what the model assigns to its own output *without* the penalty applied --
+a proxy for how natural the text is, and the price paid for diversity.
+
+**1.3 is the setting.** Usable answers peak at 1.3-1.5 and fall again at 1.8,
+and the reason is a trap worth naming: past 1.5 the model starts returning
+*empty* answers. The penalty pushes down every token that already appeared, and
+EOS never appears in a prompt, so it is the one token never penalised. Raise the
+penalty far enough and EOS wins by default -- termination rate goes up while
+answer quality goes down. A metric that only counts "did it stop" reports that
+as an improvement.
+
+Between 1.3 and 1.5, both give 8/15, but 1.3 costs less fluency (-1.003 against
+-1.343) and it shows:
+
+```
+1.3 -> Mùa thu là một ngày đẹp trời, với những cơn gió mạnh và đầy sức sống.
+1.5 -> Mùa xuân là ngày sinh nhật của người dân địa phương và đã trải qua
+       nhiều khó khăn trong việc tìm kiếm những gì họ đang làm.
+```
+
+Asked for a sentence about autumn, 1.3 writes about autumn and 1.5 drifts to
+spring and then to something else entirely.
+
+Some prompts stay broken at every setting. `Kể tên ba loại trái cây` repeats one
+item until 1.8, which is exactly where other prompts start collapsing to empty.
+One decoding constant does not fix a model this small.
 
 ### What still does not work
 
