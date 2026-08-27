@@ -1,7 +1,12 @@
 import torch
 
 from model.lm import VelaLM
-from inference.generate import generate, top_k_filter, top_p_filter
+from inference.generate import (
+    generate,
+    repetition_penalty_filter,
+    top_k_filter,
+    top_p_filter,
+)
 
 torch.manual_seed(0)
 model = VelaLM(vocab_size=50, d_model=32, n_layers=2, n_heads=4, max_seq_len=16, dropout=0.1)
@@ -67,5 +72,41 @@ model.train()
 generate(model, prompt, max_new_tokens=2)
 assert model.training
 print("OK: training mode restored")
+
+# Test 7: repetition penalty moves seen tokens down, in both sign directions
+seen_logits = torch.tensor([[2.0, -3.0, 0.5, 1.0]])
+seen = torch.tensor([[0, 1]])
+penalised = repetition_penalty_filter(seen_logits, seen, 1.2)
+assert penalised[0, 0] < seen_logits[0, 0]           # positive is divided
+assert penalised[0, 1] < seen_logits[0, 1]           # negative is multiplied
+assert penalised[0, 2] == seen_logits[0, 2]          # unseen untouched
+assert torch.equal(repetition_penalty_filter(seen_logits, seen, 1.0), seen_logits)
+print("OK: repetition penalty direction")
+
+
+class _Repeater(torch.nn.Module):
+    """Always wants token 3, so greedy decoding loops on it forever."""
+
+    max_seq_len = 16
+
+    def forward(self, x):
+        batch, seq_len = x.shape
+        logits = torch.zeros(batch, seq_len, 8)
+        logits[:, -1, 3] = 10.0
+        logits[:, -1, 5] = 9.0
+        return None, logits
+
+
+# Test 8: without a penalty greedy repeats; with one it moves on
+prompt_ids = torch.zeros(1, 2, dtype=torch.long)
+looped = generate(_Repeater(), prompt_ids, max_new_tokens=6, do_sample=False)[0, 2:]
+assert looped.tolist() == [3] * 6, looped.tolist()
+
+broken = generate(
+    _Repeater(), prompt_ids, max_new_tokens=6, do_sample=False, repetition_penalty=2.0
+)[0, 2:]
+assert broken.tolist()[0] == 3
+assert len(set(broken.tolist())) > 1, broken.tolist()
+print(f"OK: penalty breaks the loop ({looped.tolist()} -> {broken.tolist()})")
 
 print("\nAll tests passed.")

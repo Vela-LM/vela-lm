@@ -11,7 +11,6 @@ from typing import List, Optional
 
 # TODO: Add KV-cache integration for fast incremental decoding
 # TODO: Implement beam search with length normalization
-# TODO: Add repetition penalty (CTRL-style)
 # TODO: Support batched generation with dynamic padding
 
 
@@ -62,6 +61,33 @@ def top_p_filter(logits: torch.Tensor, p: float) -> torch.Tensor:
     return torch.empty_like(logits).scatter_(-1, sorted_indices, sorted_logits)
 
 
+def repetition_penalty_filter(
+    logits: torch.Tensor, generated: torch.Tensor, penalty: float
+) -> torch.Tensor:
+    """
+    Push down the logits of tokens that already appeared (Keskar et al. 2019).
+
+    Args:
+        logits: FloatTensor of shape (batch, vocab_size).
+        generated: LongTensor of shape (batch, seq_len) of tokens produced so far.
+        penalty: 1.0 disables. Above 1.0 discourages repeats; 1.1 to 1.2 is the
+            usual range, and much higher starts hurting fluency.
+
+    Returns:
+        Filtered logits tensor.
+    """
+    if penalty == 1.0:
+        return logits
+
+    score = torch.gather(logits, 1, generated)
+
+    # Dividing would *raise* a negative logit, so negatives are multiplied
+    # instead. Both directions move the score away from being chosen.
+    score = torch.where(score < 0, score * penalty, score / penalty)
+
+    return logits.scatter(1, generated, score)
+
+
 @torch.inference_mode()
 def generate(
     model,
@@ -71,6 +97,7 @@ def generate(
     top_k: int = 50,
     top_p: float = 0.9,
     do_sample: bool = True,
+    repetition_penalty: float = 1.0,
     eos_token_id: Optional[int] = None,
     pad_token_id: Optional[int] = None,
 ) -> torch.Tensor:
@@ -85,6 +112,8 @@ def generate(
         top_k: Top-k filtering parameter (0 to disable).
         top_p: Top-p nucleus sampling threshold (1.0 to disable).
         do_sample: If False, use greedy decoding.
+        repetition_penalty: Penalty on tokens already generated; 1.0 disables.
+            Greedy decoding on a small model degenerates into loops without it.
         eos_token_id: Token ID that signals end of sequence.
         pad_token_id: Token ID used to pad sequences that have already finished.
 
@@ -92,7 +121,6 @@ def generate(
         LongTensor of shape (batch, prompt_len + n) with the generated IDs.
 
     TODO: Implement KV-cache to avoid re-computing past key-values each step.
-    TODO: Add repetition penalty.
     """
     was_training = model.training
     model.eval()
@@ -112,6 +140,12 @@ def generate(
 
             _, logits = model(context)
             next_token_logits = logits[:, -1, :]  # (batch, vocab_size)
+
+            # Before temperature and filtering: the penalty reshapes the
+            # distribution, and the other knobs should act on the result.
+            next_token_logits = repetition_penalty_filter(
+                next_token_logits, generated, repetition_penalty
+            )
 
             greedy = not do_sample or temperature <= 0.0
 
