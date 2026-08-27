@@ -6,18 +6,18 @@ Documents are tokenized once, concatenated into a single flat token stream, and
 served as fixed-length windows over that stream.
 """
 
+import array
 import hashlib
 import json
 import os
 import time
-from typing import List, Optional
+from typing import Iterator, List, Optional
 
 import torch
 from torch.utils.data import DataLoader, Dataset
 
 from data.encoder import Encoder
 
-# TODO: Implement streaming dataset to avoid loading full corpus into RAM
 # TODO: Add sequence packing to minimize padding waste
 # TODO: Support multi-file shards with shuffle across shards
 # TODO: Integrate with HuggingFace `datasets` library for arrow-format support
@@ -25,19 +25,19 @@ from data.encoder import Encoder
 TEXT_SUFFIXES = (".txt", ".jsonl")
 
 
-def iter_documents(data_path: str) -> List[str]:
+def resolve_shards(data_path: str) -> List[str]:
     """
-    Read documents from a corpus file or a directory of shards.
-
-    Supports `.txt` (one document per line) and `.jsonl` (one JSON object per
-    line with a "text" field). A directory is read as all matching files inside
-    it, in sorted order so the corpus is reproducible.
+    Resolve a corpus path to the list of shard files it refers to.
 
     Args:
         data_path: Path to a corpus file or a directory of shards.
 
     Returns:
-        List of document strings.
+        Shard paths in sorted order, so a directory reads reproducibly.
+
+    Raises:
+        FileNotFoundError: If the path does not exist, or a directory holds no
+            `.txt` or `.jsonl` shards.
     """
     if os.path.isdir(data_path):
         paths = sorted(
@@ -47,13 +47,31 @@ def iter_documents(data_path: str) -> List[str]:
         )
         if not paths:
             raise FileNotFoundError(f"No .txt or .jsonl shards found in {data_path}")
-    elif os.path.isfile(data_path):
-        paths = [data_path]
-    else:
-        raise FileNotFoundError(f"Corpus path does not exist: {data_path}")
+        return paths
+    if os.path.isfile(data_path):
+        return [data_path]
+    raise FileNotFoundError(f"Corpus path does not exist: {data_path}")
 
-    documents: List[str] = []
-    for path in paths:
+
+def stream_documents(data_path: str) -> Iterator[str]:
+    """
+    Yield documents one at a time from a corpus file or shard directory.
+
+    Supports `.txt` (one document per line) and `.jsonl` (one JSON object per
+    line with a "text" field). Streaming rather than returning a list keeps a
+    multi-GB corpus off the heap: at v0.3 scale the list form held roughly
+    10GB of Python strings before a single token was produced.
+
+    Args:
+        data_path: Path to a corpus file or a directory of shards.
+
+    Yields:
+        Document strings, in shard order.
+
+    Raises:
+        ValueError: If a `.jsonl` line is not valid JSON.
+    """
+    for path in resolve_shards(data_path):
         is_jsonl = path.endswith(".jsonl")
         with open(path, encoding="utf-8") as f:
             for line_no, line in enumerate(f, start=1):
@@ -67,10 +85,50 @@ def iter_documents(data_path: str) -> List[str]:
                         raise ValueError(f"{path}:{line_no} is not valid JSON") from exc
                     text = record.get("text", "")
                     if text:
-                        documents.append(text)
+                        yield text
                 else:
-                    documents.append(line)
-    return documents
+                    yield line
+
+
+def count_documents(data_path: str) -> int:
+    """
+    Count lines across a corpus's shards, as a denominator for progress.
+
+    Reads in binary chunks rather than decoding, so a multi-GB corpus counts in
+    seconds. This is an upper bound on the document count: blank lines and
+    JSONL records with no "text" field are skipped during the real pass.
+
+    Args:
+        data_path: Path to a corpus file or a directory of shards.
+
+    Returns:
+        Number of newline-terminated lines across all shards.
+    """
+    total = 0
+    for path in resolve_shards(data_path):
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(8 << 20)
+                if not chunk:
+                    break
+                total += chunk.count(b"\n")
+    return total
+
+
+def iter_documents(data_path: str) -> List[str]:
+    """
+    Read every document from a corpus file or a directory of shards.
+
+    Materialises the whole corpus in memory. Prefer `stream_documents` for
+    anything large; this stays for callers that genuinely need a list.
+
+    Args:
+        data_path: Path to a corpus file or a directory of shards.
+
+    Returns:
+        List of document strings.
+    """
+    return list(stream_documents(data_path))
 
 
 class PretrainingDataset(Dataset):
@@ -132,14 +190,7 @@ class PretrainingDataset(Dataset):
             str(len(self.tokenizer.vocab)),
         ]
 
-        paths = [self.data_path]
-        if os.path.isdir(self.data_path):
-            paths = sorted(
-                os.path.join(self.data_path, name)
-                for name in os.listdir(self.data_path)
-                if name.endswith(TEXT_SUFFIXES)
-            )
-        for path in paths:
+        for path in resolve_shards(self.data_path):
             stat = os.stat(path)
             parts.append(f"{path}:{stat.st_size}:{int(stat.st_mtime)}")
 
@@ -168,36 +219,61 @@ class PretrainingDataset(Dataset):
                 return
 
         eos_id = self.tokenizer.vocab.eos_id
-        documents = iter_documents(self.data_path)
-        print(f"[dataset] encoding {len(documents):,} documents ...")
+        total_docs = count_documents(self.data_path)
+        print(f"[dataset] encoding ~{total_docs:,} documents ...", flush=True)
 
-        stream: List[int] = []
+        # array("i") holds 4 bytes per token. A Python list holds a pointer
+        # plus a boxed int for each one, roughly 36 bytes: at v0.3 scale that
+        # is ~40GB of heap for the stream alone, on a 32GB machine.
+        stream = array.array("i")
+        if stream.itemsize != 4:
+            raise RuntimeError(
+                f"array('i') is {stream.itemsize} bytes here, expected 4; "
+                "the token stream would not match torch.int32"
+            )
+
         started = time.time()
         # Encoding a large corpus takes minutes and used to print nothing at
         # all, which is indistinguishable from a hang.
-        report_every = max(1, len(documents) // 20)
+        report_every = max(1, total_docs // 20)
+        i = 0
 
-        for i, document in enumerate(documents, start=1):
+        for i, document in enumerate(stream_documents(self.data_path), start=1):
             ids = self.tokenizer.encode(document)
             if ids:
                 stream.extend(ids)
                 if self.add_eos_between_docs:
                     stream.append(eos_id)
 
-            if i % report_every == 0 or i == len(documents):
+            if i % report_every == 0:
                 elapsed = time.time() - started
                 rate = len(stream) / elapsed if elapsed else 0
-                remaining = (len(documents) - i) / (i / elapsed) if elapsed else 0
+                remaining = (total_docs - i) / (i / elapsed) if elapsed else 0
                 print(
-                    f"[dataset] {i:,}/{len(documents):,} docs  "
+                    f"[dataset] {i:,}/~{total_docs:,} docs  "
                     f"{len(stream):,} tokens  {rate:,.0f} tok/s  "
                     f"~{remaining:.0f}s left",
                     flush=True,
                 )
 
+        elapsed = time.time() - started
+        print(
+            f"[dataset] encoded {i:,} docs into {len(stream):,} tokens "
+            f"in {elapsed:.0f}s",
+            flush=True,
+        )
+
         # int32 halves the memory of the token stream; __getitem__ casts the
-        # window it returns back to int64 for the embedding lookup.
-        self.tokens = torch.tensor(stream, dtype=torch.int32)
+        # window it returns back to int64 for the embedding lookup. frombuffer
+        # wraps the array in place rather than copying it, so peak memory stays
+        # at one copy of the stream; `stream` must not be mutated after this.
+        # frombuffer rejects a zero-length buffer, so an empty corpus keeps
+        # the empty tensor the caller already expects.
+        self.tokens = (
+            torch.frombuffer(stream, dtype=torch.int32)
+            if len(stream)
+            else torch.empty(0, dtype=torch.int32)
+        )
 
         if cache_path:
             os.makedirs(self.cache_dir, exist_ok=True)
