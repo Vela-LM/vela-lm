@@ -27,6 +27,7 @@ class ModelConfig:
     dropout: float = 0.1
     bias: bool = False
     norm_eps: float = 1e-5
+    tie_weights: bool = True
 
     # TODO: Add RoPE config (base, scaling factor)
     # TODO: Add GQA config (num_kv_heads)

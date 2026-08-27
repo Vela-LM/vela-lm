@@ -101,6 +101,7 @@ def main() -> None:
         dropout=model_cfg.dropout,
         bias=model_cfg.bias,
         norm_eps=model_cfg.norm_eps,
+        tie_weights=model_cfg.tie_weights,
     )
     print(f"Model parameters: {model.num_parameters():,}")
 
