@@ -120,6 +120,72 @@ Perplexity here is not comparable to published WikiText or GPT-2 numbers, or to
 the English run below: it depends entirely on the tokenizer and vocabulary. Use
 it to compare this model against itself across runs, nothing else.
 
+### v0.2 (13.9M parameters) -- full Vietnamese Wikipedia
+
+| Metric | v0.1 | v0.2 |
+|--------|------|------|
+| Parameters | 5,263,872 | 13,895,424 |
+| Corpus | 495MB | 1,332MB |
+| Training tokens | 105.6M | 287.2M |
+| Context | 256 | 512 |
+| Pre-training | 8m 25s | 41m 48s |
+| Validation perplexity, pre-trained | 64.50 | **27.43** |
+| Validation perplexity, after SFT | 36.98 | **14.37** |
+
+Same tokenizer and the same validation split, so the two columns compare
+directly. 2.6x the parameters and 2.7x the tokens cut perplexity by 57%, and
+the v0.2 model *before* fine-tuning already beats v0.1 *after* it.
+
+The size was chosen from the data rather than picked. Chinchilla puts the
+optimum near 20 tokens per parameter, and 287.2M tokens against 13.9M
+parameters lands within 3% of that. A 29.5M model was benchmarked first and
+rejected: 76,768 tok/s against 140,233, and it would have wanted 590M tokens.
+
+Raising the context to 512 also recovered most of the SFT data: pairs dropped
+for exceeding the context fell from 18,237 to 2,244, so 63,855 pairs trained
+instead of 47,862.
+
+### Repetition penalty scales with the model
+
+The setting that worked for v0.1 is wrong for v0.2, and the failure is not
+subtle. At `repetition_penalty=1.15`, v0.2 is *worse* than v0.1 despite half
+the perplexity:
+
+```
+Kể tên ba loại trái cây.
+1.15 ->  1. Cây trồng 2. Cây trồng ... 12. Cây trồng 11. Cây trồng   [never stops]
+1.8  ->  1. Cây trồng 2. Thực phẩm 3. Cà phê 4. Rượu 5. Rau
+         7. Cây xanh 8. Cây cam 9. Cây chanh                          [stops]
+```
+
+Three of six questions terminated at 1.15; three of three at 1.8.
+
+Lower perplexity means a sharper distribution, so the gap between the best
+token and the rest is larger. A divisive penalty removes a *proportion* of that
+gap, so the same constant strips proportionally less advantage from a confident
+model. The better the model, the harder the penalty has to push:
+
+| model | validation perplexity | usable penalty |
+|-------|----------------------|----------------|
+| v0.1 | 36.98 | ~1.15 |
+| v0.2 | 14.37 | ~1.8 |
+
+Treat it as a per-model setting, not a constant. The number quoted for one
+checkpoint does not transfer to the next one.
+
+### What still does not work
+
+Knowledge. `Thủ đô của Việt Nam là gì?` answers `Thủ đô của Việt Nam là thủ đô
+của Việt Nam` -- grammatical, empty. At a higher penalty it reaches
+`thủ phủ của nước này bao gồm các thành phố lớn như Hà Nội`, which at least
+names the right city, but cannot state the fact plainly.
+
+13.9M parameters is roughly 3.5MB of storage at the rough industry figure of
+two bits per parameter, and Vietnamese grammar, spelling, diacritics and
+sentence structure compete for the same space. Halving perplexity did not
+change this and more of the same will not either. Reliable factual answers
+start somewhere above a billion parameters.
+
 ### v0.1 -- WikiText-2, English (pipeline check)
 
 | Metric | Value |
