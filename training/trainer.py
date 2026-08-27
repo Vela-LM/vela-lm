@@ -380,6 +380,32 @@ class Trainer:
         for _, name in sorted(step_files)[:-keep]:
             os.remove(os.path.join(checkpoint_dir, name))
 
+    def _check_tying(self, state: dict, path: str) -> None:
+        """
+        Refuse a checkpoint whose tying does not match the model.
+
+        With tied weights, lm_head.weight and token_emb.weight are the same
+        tensor. Loading a checkpoint trained untied would write the embedding,
+        then write the separate LM head over the top of it, leaving the model
+        using the output matrix for both jobs. Nothing raises and the loss just
+        looks bad, so check rather than let it through.
+        """
+        if not getattr(self.model, "tie_weights", False):
+            return
+
+        head = state.get("lm_head.weight")
+        emb = state.get("token_emb.weight")
+        if head is None or emb is None or head.shape != emb.shape:
+            return
+        if torch.equal(head, emb):
+            return
+
+        raise ValueError(
+            f"{path} was trained with untied weights, but this model ties them. "
+            "Loading it would silently overwrite the token embedding with the LM "
+            "head. Set tie_weights=false in the model config to load it."
+        )
+
     def load_checkpoint(self, checkpoint_path: str, weights_only_model: bool = False) -> None:
         """
         Load a checkpoint and restore training state.
@@ -391,6 +417,7 @@ class Trainer:
                 fine-tuning wants, since it starts a fresh schedule.
         """
         ckpt = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
+        self._check_tying(ckpt["model"], checkpoint_path)
 
         missing, unexpected = self.model.load_state_dict(ckpt["model"], strict=False)
         if missing:

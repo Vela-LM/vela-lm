@@ -11,7 +11,6 @@ from typing import Optional, Tuple
 
 from model.transformer import TransformerBlock
 
-# TODO: Add weight tying between token embedding and LM head
 # TODO: Implement gradient checkpointing for memory-efficient training
 # TODO: Add model initialization (e.g., GPT-2-style scaled init)
 # TODO: Support loading from HuggingFace model hub
@@ -36,6 +35,7 @@ class VelaLM(nn.Module):
         dropout: float = 0.1,
         bias: bool = False,
         norm_eps: float = 1e-5,
+        tie_weights: bool = True,
     ):
         """
         Initialize the language model.
@@ -50,6 +50,11 @@ class VelaLM(nn.Module):
             dropout: Dropout probability.
             bias: Whether to use bias in attention and FFN.
             norm_eps: LayerNorm epsilon.
+            tie_weights: Share one matrix between the token embedding and the
+                LM head. They are the same shape and learn near-mirror jobs, so
+                tying costs nothing in quality and often helps at small scale.
+                It also removes vocab_size * d_model parameters: 28% of the
+                v0.1 model, 18% of v1.0.
 
         TODO: Add support for RoPE and remove learned positional embeddings.
         """
@@ -79,8 +84,12 @@ class VelaLM(nn.Module):
         self.norm = nn.LayerNorm(d_model, eps=norm_eps)
         self.lm_head = nn.Linear(d_model, vocab_size, bias=False)
 
-        # TODO: Tie weights: self.lm_head.weight = self.token_emb.weight
         self._init_weights()
+
+        # Tie after init, so the shared matrix is initialised once.
+        self.tie_weights = tie_weights
+        if tie_weights:
+            self.lm_head.weight = self.token_emb.weight
 
     def _init_weights(self) -> None:
         """
@@ -134,10 +143,19 @@ class VelaLM(nn.Module):
 
         loss = None
         if labels is not None:
-            # Shift logits and labels for next-token prediction
-            shift_logits = logits[:, :-1, :].contiguous().view(-1, self.vocab_size)
-            shift_labels = labels[:, 1:].contiguous().view(-1)
-            loss = nn.functional.cross_entropy(shift_logits, shift_labels, ignore_index=-100)
+            # Shift the labels rather than the logits. Slicing the logits gives
+            # a non-contiguous view, so .contiguous() there copies the whole
+            # (batch, seq_len, vocab_size) tensor -- 1.05GB at the v1.0 config.
+            # logits comes straight out of nn.Linear and is already contiguous,
+            # so view() on it is free. The final position gets label -100 and is
+            # ignored, which is exactly what dropping it would have done.
+            ignore = labels.new_full((B, 1), -100)
+            shift_labels = torch.cat([labels[:, 1:], ignore], dim=1)
+            loss = nn.functional.cross_entropy(
+                logits.view(-1, self.vocab_size),
+                shift_labels.reshape(-1),
+                ignore_index=-100,
+            )
 
         return loss, logits
 
