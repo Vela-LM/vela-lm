@@ -234,8 +234,12 @@ class Trainer:
         """
         self.model.eval()
         total_loss, n_batches = 0.0, 0
+        limit = getattr(self.config, "max_eval_batches", None) or None
 
         for batch in loader:
+            if limit is not None and n_batches >= limit:
+                break
+
             input_ids = batch["input_ids"].to(self.device, non_blocking=True)
             labels = batch["labels"].to(self.device, non_blocking=True)
             attention_mask = batch.get("attention_mask")

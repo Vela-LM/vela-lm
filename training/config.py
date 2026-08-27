@@ -64,6 +64,12 @@ class TrainingConfig:
     save_every_n_steps: int = 1000
     eval_every_n_steps: int = 500
     keep_last_n_checkpoints: int = 3
+    # Evaluation runs the whole val loader unless this caps it. A held-out set
+    # sized for a large corpus is far bigger than a loss estimate needs: at
+    # v0.3 scale the uncapped pass was ~926 batches, and at one eval per 2000
+    # steps that is ~45 minutes of an overnight run spent re-measuring the
+    # same number. 0 or None means no cap.
+    max_eval_batches: Optional[int] = 50
 
     # Mixed precision
     use_amp: bool = True

@@ -8,9 +8,11 @@ served as fixed-length windows over that stream.
 
 import array
 import hashlib
+import itertools
 import json
 import os
 import time
+from concurrent.futures import ProcessPoolExecutor
 from typing import Iterator, List, Optional
 
 import torch
@@ -131,6 +133,68 @@ def iter_documents(data_path: str) -> List[str]:
     return list(stream_documents(data_path))
 
 
+# Encoding is pure Python and single-threaded, so it pins one core while the
+# rest of the machine idles. These module-level hooks give it a process pool.
+# The state is module-level because a spawned worker cannot inherit a closure,
+# which is the only option on Windows.
+MAX_ENCODE_WORKERS = 8
+# Below this, pool startup costs more than it saves. Spawn has to re-import
+# torch in every worker, which is not cheap.
+PARALLEL_MIN_DOCS = 20_000
+
+_WORKER_ENCODER: Optional[Encoder] = None
+_WORKER_ADD_EOS = True
+_WORKER_EOS_ID = 0
+
+
+def default_encode_workers() -> int:
+    """Workers to encode with: one per core, capped, leaving one for the OS."""
+    return max(1, min(MAX_ENCODE_WORKERS, (os.cpu_count() or 1) - 1))
+
+
+def _init_encode_worker(encoder: Encoder, add_eos: bool, eos_id: int) -> None:
+    """Seed one worker process with the encoder and the EOS convention."""
+    global _WORKER_ENCODER, _WORKER_ADD_EOS, _WORKER_EOS_ID
+    _WORKER_ENCODER = encoder
+    _WORKER_ADD_EOS = add_eos
+    _WORKER_EOS_ID = eos_id
+
+
+def _encode_chunk(documents: List[str]) -> bytes:
+    """
+    Encode a chunk of documents into raw int32 bytes.
+
+    Returning bytes rather than a list of ints keeps the inter-process transfer
+    to 4 bytes per token instead of pickling a boxed int each.
+
+    Args:
+        documents: Documents to encode, in order.
+
+    Returns:
+        The chunk's token IDs as little-endian int32 bytes.
+    """
+    out = array.array("i")
+    for document in documents:
+        ids = _WORKER_ENCODER.encode(document)
+        if ids:
+            out.extend(ids)
+            if _WORKER_ADD_EOS:
+                out.append(_WORKER_EOS_ID)
+    return out.tobytes()
+
+
+def _chunked(items: Iterator[str], size: int) -> Iterator[List[str]]:
+    """Group a document stream into lists of `size`, without buffering it all."""
+    chunk: List[str] = []
+    for item in items:
+        chunk.append(item)
+        if len(chunk) >= size:
+            yield chunk
+            chunk = []
+    if chunk:
+        yield chunk
+
+
 class PretrainingDataset(Dataset):
     """
     PyTorch Dataset for autoregressive language model pre-training.
@@ -148,6 +212,7 @@ class PretrainingDataset(Dataset):
         stride: Optional[int] = None,
         add_eos_between_docs: bool = True,
         cache_dir: Optional[str] = "data/.token_cache",
+        n_workers: Optional[int] = None,
     ):
         """
         Initialize the pre-training dataset.
@@ -161,6 +226,8 @@ class PretrainingDataset(Dataset):
                 model learns where documents end.
             cache_dir: Where to keep the tokenised stream so later runs skip
                 re-encoding the corpus. None disables caching.
+            n_workers: Processes to encode with. None picks a default from the
+                core count; 1 forces the single-process path.
         """
         if seq_len < 2:
             raise ValueError("seq_len must be at least 2 to form a next-token pair")
@@ -171,6 +238,7 @@ class PretrainingDataset(Dataset):
         self.stride = stride or seq_len
         self.add_eos_between_docs = add_eos_between_docs
         self.cache_dir = cache_dir
+        self.n_workers = n_workers if n_workers is not None else default_encode_workers()
 
         self.tokens: torch.Tensor = torch.empty(0, dtype=torch.int32)
         self._load()
@@ -202,6 +270,60 @@ class PretrainingDataset(Dataset):
         parts.append(digest.hexdigest()[:16])
 
         return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:24]
+
+    def _encode_parallel(
+        self,
+        stream: "array.array",
+        eos_id: int,
+        total_docs: int,
+        workers: int,
+        report_every: int,
+        report,
+    ) -> int:
+        """
+        Encode the corpus across a process pool, appending to `stream` in order.
+
+        Documents are submitted in waves rather than all at once: a pool `map`
+        over the whole corpus would materialise every document up front, which
+        is the memory blow-up this class exists to avoid. Each wave is bounded,
+        and results are consumed in submission order so the token stream is
+        byte-identical to the single-process path.
+
+        Args:
+            stream: Accumulator to append token IDs to, mutated in place.
+            eos_id: EOS token, appended per document when configured.
+            total_docs: Approximate document count, for progress only.
+            workers: Number of worker processes.
+            report_every: Emit progress after this many documents.
+            report: Callback taking the running document count.
+
+        Returns:
+            Number of documents encoded.
+        """
+        chunk_size = 1_000
+        wave = workers * 4
+        chunks = _chunked(stream_documents(self.data_path), chunk_size)
+        done = 0
+        next_report = report_every
+
+        with ProcessPoolExecutor(
+            workers,
+            initializer=_init_encode_worker,
+            initargs=(self.tokenizer, self.add_eos_between_docs, eos_id),
+        ) as pool:
+            while True:
+                batch = list(itertools.islice(chunks, wave))
+                if not batch:
+                    break
+                # map preserves order, so the stream stays deterministic.
+                for chunk, blob in zip(batch, pool.map(_encode_chunk, batch)):
+                    stream.frombytes(blob)
+                    done += len(chunk)
+                if done >= next_report:
+                    report(done)
+                    next_report += report_every
+
+        return done
 
     def _load(self) -> None:
         """
@@ -236,25 +358,32 @@ class PretrainingDataset(Dataset):
         # Encoding a large corpus takes minutes and used to print nothing at
         # all, which is indistinguishable from a hang.
         report_every = max(1, total_docs // 20)
-        i = 0
+        workers = self.n_workers if total_docs >= PARALLEL_MIN_DOCS else 1
 
-        for i, document in enumerate(stream_documents(self.data_path), start=1):
-            ids = self.tokenizer.encode(document)
-            if ids:
-                stream.extend(ids)
-                if self.add_eos_between_docs:
-                    stream.append(eos_id)
+        def report(done: int) -> None:
+            elapsed = time.time() - started
+            rate = len(stream) / elapsed if elapsed else 0
+            remaining = (total_docs - done) / (done / elapsed) if elapsed and done else 0
+            print(
+                f"[dataset] {done:,}/~{total_docs:,} docs  "
+                f"{len(stream):,} tokens  {rate:,.0f} tok/s  "
+                f"~{remaining:.0f}s left",
+                flush=True,
+            )
 
-            if i % report_every == 0:
-                elapsed = time.time() - started
-                rate = len(stream) / elapsed if elapsed else 0
-                remaining = (total_docs - i) / (i / elapsed) if elapsed else 0
-                print(
-                    f"[dataset] {i:,}/~{total_docs:,} docs  "
-                    f"{len(stream):,} tokens  {rate:,.0f} tok/s  "
-                    f"~{remaining:.0f}s left",
-                    flush=True,
-                )
+        if workers > 1:
+            print(f"[dataset] encoding with {workers} workers", flush=True)
+            i = self._encode_parallel(stream, eos_id, total_docs, workers, report_every, report)
+        else:
+            i = 0
+            for i, document in enumerate(stream_documents(self.data_path), start=1):
+                ids = self.tokenizer.encode(document)
+                if ids:
+                    stream.extend(ids)
+                    if self.add_eos_between_docs:
+                        stream.append(eos_id)
+                if i % report_every == 0:
+                    report(i)
 
         elapsed = time.time() - started
         print(
