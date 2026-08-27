@@ -320,16 +320,32 @@ EM itself was never the bottleneck: one `em_step` over 25k unique words takes
 **Milestone**: model generates coherent text given a prompt
 
 ### Phase 6 -- Supervised Fine-tuning (SFT)
-- [ ] Instruction dataset formatter (`data/sft_dataset.py`)
+- [x] Instruction dataset formatter (`data/sft_dataset.py`)
 - [x] Chat template, implemented as `Encoder.encode_chat` (`data/encoder.py`):
 ```
 <|user|> {question} <|assistant|> {answer} <EOS>
 ```
-> `data/sft_dataset.py` still defaults to an Alpaca-style text template.
-> Phase 6 must settle on one; `encode_chat` is the special-token version the
-> rest of the README describes.
-- [ ] Fine-tuning loop (lower LR, fewer epochs than pre-training)
+> Settled on the special-token template rather than an Alpaca-style text one.
+> The special tokens have reserved IDs, so nothing in a corpus can collide with
+> them, and they cost one token each instead of a dozen.
+- [x] Prompt masking: only response tokens contribute to the loss
+- [x] Fine-tuning loop (`scripts/finetune.py`, lower LR, weights-only load)
+- [x] Instruction data (`python -m scripts.prepare_data --source bactrian-vi`)
 - [ ] Evaluation on held-out Q&A pairs
+
+> **Why SFT is needed, measured.** The pre-trained model writes fluent
+> Vietnamese but continues text rather than answering. Asked `Hà Nội ở đâu?` it
+> replies `ông là người có thể làm quan trọng trong việc. Ông cũng là một người
+> con trai của nhà vua Lê` -- it sees a question mark and switches to
+> encyclopedia biography, the only register it has read.
+>
+> Wrapping the question in the chat template changes nothing, and the embedding
+> norms say why. After 13,000 pre-training steps, `<EOS>` sits at 0.4730 and
+> `<UNK>` at 0.4082, both near the 0.4492 average of ordinary tokens, because
+> both appear in the corpus. `<|user|>` and `<|assistant|>` sit at 0.2679 and
+> 0.2537 -- *below* their 0.32 initialisation, because they never appeared, so
+> they received no gradient while AdamW's decoupled weight decay shrank them
+> every step. The template is two decayed noise vectors until SFT trains them.
 
 **Milestone**: model responds to questions in correct format
 

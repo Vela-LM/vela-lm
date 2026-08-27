@@ -43,6 +43,22 @@ SOURCES = {
         "text_field": "text",
         "note": "Vietnamese Wikipedia, ~1GB. The recommended first real corpus.",
     },
+    "bactrian-vi": {
+        "dataset": "MBZUAI/Bactrian-X",
+        "config": "vi",
+        "split": "train",
+        "text_field": "output",
+        "sft": True,
+        "note": "Vietnamese instruction pairs for Phase 6 SFT. Writes JSONL.",
+    },
+    "alpaca-en": {
+        "dataset": "tatsu-lab/alpaca",
+        "config": None,
+        "split": "train",
+        "text_field": "output",
+        "sft": True,
+        "note": "52K English instruction pairs. Writes JSONL.",
+    },
     "wikipedia-en": {
         "dataset": "wikimedia/wikipedia",
         "config": "20231101.en",
@@ -128,6 +144,64 @@ def iter_clean_documents(
     print(f"  skipped {skipped_short:,} too short, {skipped_dupe:,} duplicates")
 
 
+def write_sft(dataset, args) -> None:
+    """
+    Write instruction/response pairs as JSONL for data.sft_dataset.
+
+    Unlike the pre-training path this keeps the fields separate: SFTDataset has
+    to know where the instruction ends and the response begins in order to mask
+    the prompt, and that boundary cannot be recovered once they are joined.
+
+    Args:
+        dataset: Iterable of records.
+        args: Parsed CLI arguments.
+    """
+    os.makedirs(args.output, exist_ok=True)
+    train_path = os.path.join(args.output, "sft_train.jsonl")
+    val_path = os.path.join(args.output, "sft_val.jsonl")
+
+    every_n = max(2, round(1 / args.val_fraction))
+    kept = n_train = n_val = skipped = 0
+    seen: set[str] = set()
+
+    with open(train_path, "w", encoding="utf-8") as train_f, open(
+        val_path, "w", encoding="utf-8"
+    ) as val_f:
+        for record in dataset:
+            instruction = clean_document(record.get("instruction") or "")
+            response = clean_document(record.get(args.text_field) or "")
+            extra = clean_document(record.get("input") or "")
+
+            if not instruction or not response:
+                skipped += 1
+                continue
+
+            digest = hashlib.sha256(f"{instruction}\x00{extra}".encode("utf-8")).hexdigest()
+            if digest in seen:
+                skipped += 1
+                continue
+            seen.add(digest)
+
+            row = json.dumps(
+                {"instruction": instruction, "input": extra, "output": response},
+                ensure_ascii=False,
+            )
+            if kept % every_n == 0:
+                val_f.write(row + "\n"); n_val += 1
+            else:
+                train_f.write(row + "\n"); n_train += 1
+            kept += 1
+
+    print(f"  kept {kept:,} pairs, skipped {skipped:,} empty or duplicate")
+    print()
+    print(f"train : {train_path}  {n_train:,} pairs, {os.path.getsize(train_path)/1e6:.1f} MB")
+    print(f"val   : {val_path}  {n_val:,} pairs, {os.path.getsize(val_path)/1e6:.1f} MB")
+    print()
+    print("Next:")
+    print(f"  python -m scripts.finetune --checkpoint checkpoints/v0.1-vi/final.pt \\")
+    print(f"      --sft-data {train_path}")
+
+
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(description="Prepare a corpus for VelaLM.")
@@ -153,6 +227,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--min-chars", type=int, default=200, help="Drop documents shorter than this after cleaning."
     )
+    parser.add_argument(
+        "--sft",
+        action="store_true",
+        help="Write instruction/response JSONL instead of one document per line.",
+    )
     return parser.parse_args()
 
 
@@ -166,11 +245,13 @@ def main() -> None:
         config = args.hf_config or preset["config"]
         split = args.split or preset["split"]
         text_field = args.text_field or preset["text_field"]
+        is_sft = args.sft or preset.get("sft", False)
     elif args.hf_dataset:
         dataset_id = args.hf_dataset
         config = args.hf_config
         split = args.split or "train"
         text_field = args.text_field or "text"
+        is_sft = args.sft
     else:
         sys.exit("Pass --source or --hf-dataset. See --help for the presets.")
 
@@ -186,6 +267,10 @@ def main() -> None:
     # Streaming: Wikipedia does not fit in memory, and it lets --limit-mb stop
     # the download early rather than after everything has landed on disk.
     dataset = load_dataset(dataset_id, config, split=split, streaming=True)
+
+    if is_sft:
+        write_sft(dataset, args)
+        return
 
     train_dir = os.path.join(args.output, "train")
     val_dir = os.path.join(args.output, "val")
