@@ -91,6 +91,19 @@ def main() -> None:
     else:
         print(f"[train] no validation data at {data_cfg.val_data_path}, skipping eval")
 
+    # An epoch-bounded run needs its LR schedule to span the actual run. Left
+    # at a config default, lr_decay_steps either floors at min_lr partway
+    # through or never decays at all -- neither raises, both quietly waste the
+    # run. Same trap that bit finetune.py.
+    if train_cfg.num_epochs is not None:
+        steps_per_epoch = max(1, len(train_loader) // max(1, train_cfg.gradient_accumulation_steps))
+        planned = steps_per_epoch * train_cfg.num_epochs
+        if train_cfg.max_steps > planned:
+            train_cfg.max_steps = planned
+        train_cfg.lr_decay_steps = train_cfg.max_steps
+        print(f"[train] {train_cfg.num_epochs} epoch = {train_cfg.max_steps:,} steps; "
+              f"LR decays over all of them")
+
     model = VelaLM(
         vocab_size=model_cfg.vocab_size,
         d_model=model_cfg.d_model,
