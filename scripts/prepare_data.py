@@ -17,6 +17,7 @@ Usage:
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import sys
@@ -44,8 +45,12 @@ SOURCES = {
         "note": "Vietnamese Wikipedia, ~1GB. The recommended first real corpus.",
     },
     "bactrian-vi": {
-        "dataset": "MBZUAI/Bactrian-X",
-        "config": "vi",
+        # Loaded from the raw file rather than the repo's loading script:
+        # datasets 4.0 dropped script support, and MBZUAI/Bactrian-X still
+        # ships Bactrian-X.py.
+        "dataset": "json",
+        "config": None,
+        "data_files": "hf://datasets/MBZUAI/Bactrian-X/data/vi.json.gz",
         "split": "train",
         "text_field": "output",
         "sft": True,
@@ -144,7 +149,7 @@ def iter_clean_documents(
     print(f"  skipped {skipped_short:,} too short, {skipped_dupe:,} duplicates")
 
 
-def write_sft(dataset, args) -> None:
+def write_sft(dataset, args, text_field: str) -> None:
     """
     Write instruction/response pairs as JSONL for data.sft_dataset.
 
@@ -155,6 +160,8 @@ def write_sft(dataset, args) -> None:
     Args:
         dataset: Iterable of records.
         args: Parsed CLI arguments.
+        text_field: Resolved field holding the response. Passed in rather than
+            read off args, which still holds the un-resolved CLI default.
     """
     os.makedirs(args.output, exist_ok=True)
     train_path = os.path.join(args.output, "sft_train.jsonl")
@@ -169,7 +176,7 @@ def write_sft(dataset, args) -> None:
     ) as val_f:
         for record in dataset:
             instruction = clean_document(record.get("instruction") or "")
-            response = clean_document(record.get(args.text_field) or "")
+            response = clean_document(record.get(text_field) or "")
             extra = clean_document(record.get("input") or "")
 
             if not instruction or not response:
@@ -193,6 +200,11 @@ def write_sft(dataset, args) -> None:
             kept += 1
 
     print(f"  kept {kept:,} pairs, skipped {skipped:,} empty or duplicate")
+    if kept == 0:
+        sys.exit(
+            f"No usable pairs. Check the field names: --text-field is "
+            f"'{text_field}', and the instruction comes from 'instruction'."
+        )
     print()
     print(f"train : {train_path}  {n_train:,} pairs, {os.path.getsize(train_path)/1e6:.1f} MB")
     print(f"val   : {val_path}  {n_val:,} pairs, {os.path.getsize(val_path)/1e6:.1f} MB")
@@ -213,6 +225,14 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--hf-dataset", type=str, default=None, help="Hub dataset id, instead of --source.")
     parser.add_argument("--hf-config", type=str, default=None, help="Hub dataset config name.")
+    parser.add_argument(
+        "--data-files",
+        type=str,
+        default=None,
+        help="Load these files directly instead of the dataset's own loader, e.g. "
+             "hf://datasets/<repo>/data/x.json.gz. Needed for datasets that still "
+             "ship a loading script, which datasets 4.0 no longer runs.",
+    )
     parser.add_argument("--split", type=str, default=None, help="Dataset split (default: the preset's).")
     parser.add_argument("--text-field", type=str, default=None, help="Field holding the text.")
     parser.add_argument(
@@ -246,12 +266,14 @@ def main() -> None:
         split = args.split or preset["split"]
         text_field = args.text_field or preset["text_field"]
         is_sft = args.sft or preset.get("sft", False)
+        data_files = args.data_files or preset.get("data_files")
     elif args.hf_dataset:
         dataset_id = args.hf_dataset
         config = args.hf_config
         split = args.split or "train"
         text_field = args.text_field or "text"
         is_sft = args.sft
+        data_files = args.data_files
     else:
         sys.exit("Pass --source or --hf-dataset. See --help for the presets.")
 
@@ -263,13 +285,27 @@ def main() -> None:
     except ImportError:
         sys.exit("The `datasets` package is required: pip install datasets")
 
-    print(f"Loading {dataset_id} ({config}, split={split}) ...")
+    source = data_files or f"{dataset_id} ({config})"
+    print(f"Loading {source}, split={split} ...")
     # Streaming: Wikipedia does not fit in memory, and it lets --limit-mb stop
     # the download early rather than after everything has landed on disk.
-    dataset = load_dataset(dataset_id, config, split=split, streaming=True)
+    try:
+        if data_files:
+            dataset = load_dataset(dataset_id, data_files=data_files, split=split, streaming=True)
+        else:
+            dataset = load_dataset(dataset_id, config, split=split, streaming=True)
+    except RuntimeError as exc:
+        if "Dataset scripts are no longer supported" in str(exc):
+            sys.exit(
+                f"{dataset_id} still ships a loading script, which datasets "
+                f"{__import__('datasets').__version__} will not run. Point "
+                "--data-files at the raw file instead, e.g. "
+                "hf://datasets/<repo>/data/<lang>.json.gz"
+            )
+        raise
 
     if is_sft:
-        write_sft(dataset, args)
+        write_sft(dataset, args, text_field)
         return
 
     train_dir = os.path.join(args.output, "train")
