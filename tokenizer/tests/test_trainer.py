@@ -6,7 +6,8 @@ from tokenizer.trainer import UnigramTrainer
 
 corpus_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "sample_corpus.txt")
 
-trainer = UnigramTrainer(vocab_size=20)
+# fixture co 25 ky tu nen vocab_size phai lon hon con so do
+trainer = UnigramTrainer(vocab_size=60)
 with tempfile.TemporaryDirectory() as tmp:
     vocab = trainer.train_from_file(corpus_path, str(Path(tmp) / "sample_vocab.json"))
 

@@ -1,0 +1,233 @@
+"""
+scripts/prepare_data.py — Build a training corpus from a public dataset.
+
+Phase 0.5 in the roadmap builds a corpus by crawling. That is the path to the
+10GB+ that v1.0 needs, but v0.1 only needs a few hundred MB and the sources the
+README already lists are downloadable, so this gets pre-training unblocked
+without waiting on the crawler.
+
+Writes one document per line into data/processed/train and data/processed/val,
+which is the format data.dataset.iter_documents reads.
+
+Usage:
+    python -m scripts.prepare_data --source wikitext-2
+    python -m scripts.prepare_data --source wikipedia-vi --limit-mb 500
+    python -m scripts.prepare_data --hf-dataset <id> --hf-config <cfg>
+"""
+
+import argparse
+import hashlib
+import os
+import re
+import sys
+import unicodedata
+from typing import Iterator, Optional
+
+# TODO: Add a --shard-size flag once corpora get large enough to want sharding
+# TODO: Support mixing several sources with sampling weights
+
+# Presets for the sources the README lists. Dataset IDs on the Hub do get moved,
+# so --hf-dataset stays available as an escape hatch.
+SOURCES = {
+    "wikitext-2": {
+        "dataset": "Salesforce/wikitext",
+        "config": "wikitext-2-raw-v1",
+        "split": "train",
+        "text_field": "text",
+        "note": "English, ~13MB. Small enough to check the pipeline end to end.",
+    },
+    "wikipedia-vi": {
+        "dataset": "wikimedia/wikipedia",
+        "config": "20231101.vi",
+        "split": "train",
+        "text_field": "text",
+        "note": "Vietnamese Wikipedia, ~1GB. The recommended first real corpus.",
+    },
+    "wikipedia-en": {
+        "dataset": "wikimedia/wikipedia",
+        "config": "20231101.en",
+        "split": "train",
+        "text_field": "text",
+        "note": "English Wikipedia, very large. Use --limit-mb.",
+    },
+}
+
+# Wikipedia section headings and the leftover markup that survives extraction.
+HEADING = re.compile(r"^=+\s*.*?\s*=+$")
+MULTISPACE = re.compile(r"\s+")
+
+
+def clean_document(text: str) -> str:
+    """
+    Normalise one document into the single line the corpus format expects.
+
+    Args:
+        text: Raw document text.
+
+    Returns:
+        Cleaned single-line text, or "" if nothing usable is left.
+    """
+    # NFC first: Vietnamese diacritics have both composed and decomposed forms,
+    # and the tokenizer would otherwise treat them as different characters.
+    text = unicodedata.normalize("NFC", text)
+
+    lines = []
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line or HEADING.match(line):
+            continue
+        lines.append(line)
+
+    return MULTISPACE.sub(" ", " ".join(lines)).strip()
+
+
+def iter_clean_documents(
+    dataset,
+    text_field: str,
+    min_chars: int,
+    limit_bytes: Optional[int],
+) -> Iterator[str]:
+    """
+    Clean, filter and deduplicate documents, stopping at the byte budget.
+
+    Args:
+        dataset: An iterable of records (a streaming HF dataset).
+        text_field: Which field holds the text.
+        min_chars: Drop documents shorter than this after cleaning.
+        limit_bytes: Stop once this many UTF-8 bytes have been emitted.
+
+    Yields:
+        Cleaned document strings.
+    """
+    # Exact dedup only. Near-duplicate detection lives in crawl/dedup.py, which
+    # is Phase 0.5 work; public dumps are already fairly clean.
+    seen: set[str] = set()
+    emitted = 0
+    skipped_short = 0
+    skipped_dupe = 0
+
+    for record in dataset:
+        text = clean_document(record.get(text_field) or "")
+        if len(text) < min_chars:
+            skipped_short += 1
+            continue
+
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if digest in seen:
+            skipped_dupe += 1
+            continue
+        seen.add(digest)
+
+        yield text
+
+        emitted += len(text.encode("utf-8")) + 1
+        if limit_bytes and emitted >= limit_bytes:
+            break
+
+    print(f"  kept {len(seen):,} documents, {emitted / 1e6:.1f} MB")
+    print(f"  skipped {skipped_short:,} too short, {skipped_dupe:,} duplicates")
+
+
+def parse_args() -> argparse.Namespace:
+    """Parse command-line arguments."""
+    parser = argparse.ArgumentParser(description="Prepare a corpus for VelaLM.")
+    parser.add_argument(
+        "--source",
+        choices=sorted(SOURCES),
+        default=None,
+        help="Preset source. " + " ".join(f"[{k}] {v['note']}" for k, v in SOURCES.items()),
+    )
+    parser.add_argument("--hf-dataset", type=str, default=None, help="Hub dataset id, instead of --source.")
+    parser.add_argument("--hf-config", type=str, default=None, help="Hub dataset config name.")
+    parser.add_argument("--split", type=str, default=None, help="Dataset split (default: the preset's).")
+    parser.add_argument("--text-field", type=str, default=None, help="Field holding the text.")
+    parser.add_argument(
+        "--output", type=str, default="data/processed", help="Directory to write train/ and val/ into."
+    )
+    parser.add_argument(
+        "--limit-mb", type=float, default=None, help="Stop after roughly this many MB of text."
+    )
+    parser.add_argument(
+        "--val-fraction", type=float, default=0.01, help="Fraction of documents held out for validation."
+    )
+    parser.add_argument(
+        "--min-chars", type=int, default=200, help="Drop documents shorter than this after cleaning."
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    """Download, clean and split a dataset into the corpus layout."""
+    args = parse_args()
+
+    if args.source:
+        preset = SOURCES[args.source]
+        dataset_id = args.hf_dataset or preset["dataset"]
+        config = args.hf_config or preset["config"]
+        split = args.split or preset["split"]
+        text_field = args.text_field or preset["text_field"]
+    elif args.hf_dataset:
+        dataset_id = args.hf_dataset
+        config = args.hf_config
+        split = args.split or "train"
+        text_field = args.text_field or "text"
+    else:
+        sys.exit("Pass --source or --hf-dataset. See --help for the presets.")
+
+    if not 0.0 < args.val_fraction < 0.5:
+        sys.exit(f"--val-fraction must be between 0 and 0.5, got {args.val_fraction}")
+
+    try:
+        from datasets import load_dataset
+    except ImportError:
+        sys.exit("The `datasets` package is required: pip install datasets")
+
+    print(f"Loading {dataset_id} ({config}, split={split}) ...")
+    # Streaming: Wikipedia does not fit in memory, and it lets --limit-mb stop
+    # the download early rather than after everything has landed on disk.
+    dataset = load_dataset(dataset_id, config, split=split, streaming=True)
+
+    train_dir = os.path.join(args.output, "train")
+    val_dir = os.path.join(args.output, "val")
+    os.makedirs(train_dir, exist_ok=True)
+    os.makedirs(val_dir, exist_ok=True)
+
+    train_path = os.path.join(train_dir, "corpus.txt")
+    val_path = os.path.join(val_dir, "corpus.txt")
+
+    limit_bytes = int(args.limit_mb * 1e6) if args.limit_mb else None
+    # Deterministic split: every Nth document goes to validation. No shuffling,
+    # so re-running on the same dump reproduces the same split exactly.
+    every_n = max(2, round(1 / args.val_fraction))
+
+    n_train = n_val = 0
+    print("Cleaning and writing ...")
+    with open(train_path, "w", encoding="utf-8") as train_f, open(
+        val_path, "w", encoding="utf-8"
+    ) as val_f:
+        for i, doc in enumerate(
+            iter_clean_documents(dataset, text_field, args.min_chars, limit_bytes)
+        ):
+            if i % every_n == 0:
+                val_f.write(doc + "\n")
+                n_val += 1
+            else:
+                train_f.write(doc + "\n")
+                n_train += 1
+
+    print()
+    print(f"train : {train_path}  {n_train:,} documents, {os.path.getsize(train_path)/1e6:.1f} MB")
+    print(f"val   : {val_path}  {n_val:,} documents, {os.path.getsize(val_path)/1e6:.1f} MB")
+
+    if n_train == 0:
+        sys.exit("No documents survived filtering; try lowering --min-chars.")
+
+    print()
+    print("Next:")
+    print(f"  python -m scripts.train_tokenizer --corpus {train_path} --vocab-size 8000 \\")
+    print("      --output tokenizer/artifacts/vocab.json")
+    print("  python -m scripts.train_model --config configs/v0.1.json")
+
+
+if __name__ == "__main__":
+    main()

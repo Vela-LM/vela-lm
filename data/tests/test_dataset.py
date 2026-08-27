@@ -44,11 +44,12 @@ print("OK: malformed JSONL rejected")
 corpus = root / "many.txt"
 corpus.write_text("\n".join(["hello world"] * 200), encoding="utf-8")
 
-ds = PretrainingDataset(str(corpus), encoder, seq_len=16)
+cache = str(root / "cache")
+ds = PretrainingDataset(str(corpus), encoder, seq_len=16, cache_dir=cache)
 n_tokens = ds.tokens.numel()
 assert len(ds) == 1 + (n_tokens - 16) // 16
 
-overlapped = PretrainingDataset(str(corpus), encoder, seq_len=16, stride=8)
+overlapped = PretrainingDataset(str(corpus), encoder, seq_len=16, stride=8, cache_dir=None)
 assert len(overlapped) == 1 + (n_tokens - 16) // 8
 assert overlapped.tokens.numel() == n_tokens  # stride costs no extra memory
 print("OK: window count and stride")
@@ -69,7 +70,7 @@ print("OK: windows tile the stream")
 
 # Test 6: EOS is emitted at document boundaries
 assert (ds.tokens == encoder.vocab.eos_id).sum().item() == 200
-no_eos = PretrainingDataset(str(corpus), encoder, seq_len=16, add_eos_between_docs=False)
+no_eos = PretrainingDataset(str(corpus), encoder, seq_len=16, add_eos_between_docs=False, cache_dir=None)
 assert (no_eos.tokens == encoder.vocab.eos_id).sum().item() == 0
 print("OK: document separators")
 
@@ -85,9 +86,9 @@ print("OK: index bounds")
 # Test 8: a corpus shorter than seq_len is an explicit error, not an empty loader
 short = root / "short.txt"
 short.write_text("hello\n", encoding="utf-8")
-assert len(PretrainingDataset(str(short), encoder, seq_len=512)) == 0
+assert len(PretrainingDataset(str(short), encoder, seq_len=512, cache_dir=None)) == 0
 try:
-    build_pretraining_dataloader(str(short), encoder, seq_len=512, num_workers=0)
+    build_pretraining_dataloader(str(short), encoder, seq_len=512, num_workers=0, cache_dir=None)
     raise AssertionError("expected a ValueError")
 except ValueError as exc:
     assert "fewer than seq_len" in str(exc)
@@ -95,12 +96,22 @@ print("OK: corpus shorter than seq_len")
 
 # Test 9: the DataLoader batches correctly
 loader = build_pretraining_dataloader(
-    str(corpus), encoder, seq_len=16, batch_size=4, num_workers=0
+    str(corpus), encoder, seq_len=16, batch_size=4, num_workers=0, cache_dir=None
 )
 batch = next(iter(loader))
 assert batch["input_ids"].shape == (4, 16)
 assert torch.equal(batch["input_ids"], batch["labels"])
 print("OK: dataloader batching")
+
+# Test 10: cache tra ve dung stream, va doi vocab thi cache phai mien nhiem
+cached = PretrainingDataset(str(corpus), encoder, seq_len=16, cache_dir=cache)
+assert torch.equal(cached.tokens, ds.tokens)
+key_before = ds._cache_key()
+
+other = Encoder(Vocab({**train(word_freqs, vocab_size=40), "▁zzz": -9.0}))
+other_ds = PretrainingDataset(str(corpus), other, seq_len=16, cache_dir=cache)
+assert other_ds._cache_key() != key_before, "doi vocab ma cache key khong doi"
+print("OK: cache dung stream, va doi theo vocab")
 
 tmp.cleanup()
 print("\nAll tests passed.")

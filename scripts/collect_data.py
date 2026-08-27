@@ -59,7 +59,7 @@ def load_seeds(seed_file: str) -> list:
 
     TODO: Validate URLs and skip malformed entries.
     """
-    with open(seed_file) as f:
+    with open(seed_file, encoding="utf-8") as f:
         return [line.strip() for line in f if line.strip()]
 
 

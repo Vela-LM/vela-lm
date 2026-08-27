@@ -55,6 +55,18 @@ def parse_args() -> argparse.Namespace:
         default=32,
         help="Split whitespace runs longer than this (URLs, base64, code).",
     )
+    parser.add_argument(
+        "--character-coverage",
+        type=float,
+        default=0.9995,
+        help="Fraction of character occurrences kept as base characters.",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="Processes to use (default: CPU count - 1).",
+    )
     return parser.parse_args()
 
 
@@ -75,6 +87,8 @@ def main() -> None:
         vocab_size=args.vocab_size,
         seed_size=args.seed_size,
         max_word_length=args.max_word_length,
+        character_coverage=args.character_coverage,
+        n_workers=args.workers,
     )
     vocab = trainer.train_from_file(args.corpus, args.output)
 

@@ -1,0 +1,36 @@
+{
+  "model": {
+    "vocab_size": 8000,
+    "n_layers": 4,
+    "n_heads": 8,
+    "d_model": 256,
+    "d_ff": 1024,
+    "max_seq_len": 256,
+    "dropout": 0.1
+  },
+  "training": {
+    "learning_rate": 0.0003,
+    "min_lr": 3e-05,
+    "warmup_steps": 500,
+    "lr_decay_steps": 13000,
+    "max_steps": 13000,
+    "batch_size": 32,
+    "gradient_accumulation_steps": 1,
+    "seq_len": 256,
+    "device": "cuda",
+    "use_amp": true,
+    "num_workers": 0,
+    "save_every_n_steps": 2000,
+    "eval_every_n_steps": 500,
+    "log_every_n_steps": 50,
+    "checkpoint_dir": "checkpoints/v0.1-vi",
+    "dtype": "bfloat16"
+  },
+  "data": {
+    "train_data_path": "data/processed-vi/train",
+    "val_data_path": "data/processed-vi/val",
+    "tokenizer_path": "tokenizer/artifacts/vocab-vi.json",
+    "sft_data_path": null,
+    "prompt_template": "alpaca"
+  }
+}

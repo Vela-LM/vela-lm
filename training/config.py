@@ -108,7 +108,10 @@ def load_config(config_path: str) -> dict:
 
     TODO: Add YAML support.
     """
-    with open(config_path, "r") as f:
+    # encoding tuong minh: tren Windows, open() mac dinh dung codepage
+    # cua locale (cp1252) chu khong phai UTF-8, nen mot duong dan hay
+    # gia tri co dau se doc sai ma khong bao loi.
+    with open(config_path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -195,5 +198,5 @@ def save_config(config, output_path: str) -> None:
         output_path: Path to write the JSON file.
     """
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    with open(output_path, "w") as f:
-        json.dump(asdict(config), f, indent=2)
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(asdict(config), f, indent=2, ensure_ascii=False)

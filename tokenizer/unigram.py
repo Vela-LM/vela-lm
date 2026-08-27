@@ -1,5 +1,102 @@
 import math
+import os
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+
+# Toan bo chi phi cua EM nam o Viterbi tren tung word, va cac word doc lap nhau,
+# nen chia theo word la song song hoa duoc. Worker nhan vocab mot lan qua
+# initializer thay vi kem theo moi chunk — vocab hang trieu entry, pickle lai
+# cho tung chunk se ton hon phan tinh toan.
+_WORKER_VOCAB: dict[str, float] | None = None
+
+
+def _init_worker(vocab: dict[str, float]) -> None:
+    global _WORKER_VOCAB
+    _WORKER_VOCAB = vocab
+
+
+def _count_chunk(items: list[tuple[str, int]]) -> Counter:
+    """E-step tren mot phan corpus: dem token nao duoc Viterbi chon."""
+    counts = Counter()
+    for word, freq in items:
+        tokens, _ = viterbi_segment(word, _WORKER_VOCAB)
+        for token in tokens:
+            counts[token] += freq
+    return counts
+
+
+def _loss_chunk(items: list[tuple[str, int]]) -> float:
+    """Tong log-prob cua mot phan corpus."""
+    return sum(viterbi_segment(word, _WORKER_VOCAB)[1] * freq for word, freq in items)
+
+
+# Windows chi co spawn, nen moi worker nhan mot ban sao day du cua vocab qua
+# pipe. Them worker la them mot lan pickle ca trieu entry, va qua mot diem thi
+# chi phi do lan at phan tinh toan tiet kiem duoc. Do tren 1,9 trieu tu,
+# i7-12700KF 20 luong:
+#
+#   workers        1      4      6      8     12     19
+#   seed 1M     1.00x  2.57x  2.80x  2.51x  2.44x  1.93x
+#   seed 200k   1.00x  3.63x  5.01x  6.23x  6.48x  4.68x
+#
+# Diem toi uu dich theo kich thuoc vocab, nhung 8 nam trong khoang 11% cua ca
+# hai va khong can luat thich ung voi nguong tu nghi ra.
+MAX_DEFAULT_WORKERS = 8
+
+# Duoi nguong nay, lap pool va chuyen vocab ton hon phan viec tiet kiem duoc:
+# 60.000 tu voi seed vocab 200.000 do duoc 8 process CHAM gap doi mot process.
+PARALLEL_MIN_WORDS = 1_000_000
+
+
+def _resolve_workers(n_workers: int | None, n_items: int) -> int:
+    """
+    So process nen dung. Tra ve 1 khi viec qua nho de khoi tra gia khoi tao pool.
+    """
+    if n_workers is not None:
+        return max(1, n_workers)
+    if n_items < PARALLEL_MIN_WORDS:
+        return 1
+    return max(1, min(MAX_DEFAULT_WORKERS, (os.cpu_count() or 1) - 1))
+
+
+def _chunked(items: list, n_chunks: int) -> list[list]:
+    """Chia deu items thanh n_chunks phan."""
+    size = max(1, math.ceil(len(items) / n_chunks))
+    return [items[i : i + size] for i in range(0, len(items), size)]
+
+
+def covered_characters(
+        word_freqs: dict[str, int],
+        coverage: float = 0.9995,
+) -> set[str]:
+    """
+    Tap ky tu chiem `coverage` phan tram so lan xuat hien trong corpus.
+
+    Wikipedia tieng Viet chua hang nghin chu Han (nguyen tu cua tu Han-Viet),
+    Hangul, Hy Lap, A Rap... Bao ve tat ca ky tu don se lam san vocab vuot qua
+    ca vocab_size mong muon. SentencePiece giai quyet bang character_coverage:
+    ky tu hiem bi bo han va roi ve UNK.
+
+    word_freqs: {"▁hello": 1000, ...}
+    returns:    tap ky tu duoc giu lai
+    """
+    counts = Counter()
+    for word, freq in word_freqs.items():
+        for ch in word:
+            counts[ch] += freq
+
+    total = sum(counts.values())
+    if total == 0:
+        return set()
+
+    kept: set[str] = set()
+    seen = 0
+    for ch, count in counts.most_common():
+        kept.add(ch)
+        seen += count
+        if seen / total >= coverage:
+            break
+    return kept
 
 
 def build_seed_vocab(
@@ -144,26 +241,30 @@ def viterbi_segment(
 
 def compute_loss(
     word_freqs: dict[str, int],
-    vocab: dict[str, float]
+    vocab: dict[str, float],
+    n_workers: int | None = None,
 ) -> float:
     """
     Tính tổng log-prob của toàn bộ corpus với vocab hiện tại.
     Dùng để đo chất lượng vocab: loss càng ít âm thì vocab càng tốt.
     Gọi trước và sau EM để verify vocab đang improve.
     """
-    total_loss = 0.0
+    items = list(word_freqs.items())
+    workers = _resolve_workers(n_workers, len(items))
 
-    for word, freq in word_freqs.items():
-        _, score = viterbi_segment(word, vocab)
-        # Nhân với freq vì word xuất hiện freq lần trong corpus
-        total_loss += score * freq
+    if workers == 1:
+        return sum(viterbi_segment(w, vocab)[1] * f for w, f in items)
 
-    return total_loss
+    chunks = _chunked(items, workers * 4)
+    with ProcessPoolExecutor(workers, initializer=_init_worker, initargs=(vocab,)) as pool:
+        return sum(pool.map(_loss_chunk, chunks))
 
 
 def em_step(
     word_freqs: dict[str, int],
-    vocab: dict[str, float]
+    vocab: dict[str, float],
+    protected: set[str] | None = None,
+    n_workers: int | None = None,
 ) -> dict[str, float]:
     """
     Một iteration của EM algorithm:
@@ -172,16 +273,23 @@ def em_step(
     M-step: cập nhật log-prob dựa trên count thực tế
 
     Token không được dùng lần nào sẽ bị xóa khỏi vocab (count = 0).
-    Ngoại lệ: single chars luôn được giữ lại làm safety net cho fallback.
+    Ngoại lệ: ký tự trong `protected` luôn được giữ làm safety net cho fallback.
+    Mặc định `protected` là mọi ký tự đơn, nhưng trên corpus nhiều hệ chữ thì
+    nên truyền vào kết quả của covered_characters — xem docstring hàm đó.
     """
-    # E-step: đếm số lần mỗi token được Viterbi chọn
-    token_counts = Counter()
+    items = list(word_freqs.items())
+    workers = _resolve_workers(n_workers, len(items))
 
-    for word, freq in word_freqs.items():
-        tokens, _ = viterbi_segment(word, vocab)
-        for token in tokens:
-            # Nhân với freq vì word xuất hiện freq lần trong corpus
-            token_counts[token] += freq
+    # E-step: đếm số lần mỗi token được Viterbi chọn
+    if workers == 1:
+        _init_worker(vocab)
+        token_counts = _count_chunk(items)
+    else:
+        token_counts = Counter()
+        chunks = _chunked(items, workers * 4)
+        with ProcessPoolExecutor(workers, initializer=_init_worker, initargs=(vocab,)) as pool:
+            for partial in pool.map(_count_chunk, chunks):
+                token_counts.update(partial)
 
     # M-step: normalize counts thành log-prob mới
     total = sum(token_counts.values())
@@ -193,12 +301,12 @@ def em_step(
         if token in vocab:
             new_vocab[token] = math.log(count / total)
 
-    # Bảo vệ single chars dù count = 0
-    # Single chars là safety net cuối cùng cho fallback
-    # Nếu mất single chars, tokenizer không encode được OOV characters
+    # Bảo vệ ký tự nền dù count = 0. Nếu mất chúng, tokenizer không encode
+    # được ký tự OOV vì fallback của Viterbi dựa vào đây.
     for token, score in vocab.items():
         if len(token) == 1 and token not in new_vocab:
-            new_vocab[token] = score  # giữ nguyên score cũ
+            if protected is None or token in protected:
+                new_vocab[token] = score
 
     return new_vocab
 
@@ -206,32 +314,34 @@ def em_step(
 def prune_vocab(
     word_freqs: dict[str, int],
     vocab: dict[str, float],
-    target_size: int
+    target_size: int,
+    protected: set[str] | None = None,
 ) -> dict[str, float]:
     """
     Thu nhỏ vocab về target_size bằng cách xóa token đóng góp ít nhất.
     Token có log-prob thấp nhất = ít được dùng nhất = xóa trước.
 
-    Single chars không bao giờ bị xóa vì chúng là safety net của fallback.
-    Pruning chỉ xóa multi-char tokens.
+    Ký tự trong `protected` không bao giờ bị xóa vì chúng là safety net của
+    fallback. Mặc định là mọi ký tự đơn — nhưng trên corpus nhiều hệ chữ, số
+    ký tự đơn có thể lớn hơn cả target_size, khiến vocab không bao giờ xuống
+    tới đích và mọi token ghép bị xóa sạch. Truyền covered_characters vào để
+    chỉ giữ phần ký tự thực sự cần.
     """
 
-    # Single chars được bảo vệ tuyệt đối
-    protected = {token for token in vocab if len(token) == 1}
-
-    # Chỉ những token dài hơn 1 ký tự mới có thể bị xóa
-    prunable = {
-        token: score
-        for token, score in vocab.items()
-        if token not in protected
-    }
-
-    # Không cần prune nếu vocab đã đủ nhỏ
     if len(vocab) <= target_size:
         return vocab
 
-    # Tính số token cần xóa
-    # min() để tránh xóa nhiều hơn số token có thể xóa
+    keep_always = {
+        token for token in vocab
+        if len(token) == 1 and (protected is None or token in protected)
+    }
+
+    prunable = {
+        token: score
+        for token, score in vocab.items()
+        if token not in keep_always
+    }
+
     n_remove = min(len(vocab) - target_size, len(prunable))
 
     # Sort theo score tăng dần (âm nhất trước)
@@ -249,55 +359,83 @@ def prune_vocab(
 def train(
     word_freqs: dict[str, int],
     vocab_size: int,
-    num_iterations: int = 10,
+    max_iterations: int = 100,
     num_sub_iterations: int = 2,
     seed_size: int = 1_000_000,
+    character_coverage: float = 0.9995,
+    shrink_factor: float = 0.75,
+    n_workers: int | None = None,
 ) -> dict[str, float]:
     """
     Full training loop: EM + pruning cho đến khi đạt vocab_size.
 
     Quy trình:
-    1. Tạo seed vocab từ tất cả substrings (~3-10x vocab_size)
-    2. Lặp: EM vài lần -> prune -> EM vài lần -> prune -> ...
-    3. Dừng khi vocab đạt target size
+    1. Chọn tập ký tự nền theo character_coverage
+    2. Tạo seed vocab từ substrings phổ biến nhất
+    3. Lặp: EM vài lần -> prune bớt shrink_factor -> ...
     4. Final EM pass để stabilize log-probs
 
-    num_sub_iterations: số lần EM chạy trước mỗi lần prune
-    Chạy vài lần EM trước khi prune giúp vocab converge
-    tốt hơn là prune ngay sau 1 lần EM.
+    shrink_factor: mỗi vòng chỉ cắt vocab còn ngần này, thay vì nhảy thẳng về
+    vocab_size. Cắt một phát từ hàng trăm nghìn token xuống vài nghìn sẽ xoá
+    gần như toàn bộ token ghép và chỉ còn lại ký tự đơn.
 
-    seed_size: trần số substring của seed vocab, dùng để chặn RAM trên corpus
-    lớn. Xem build_seed_vocab.
+    max_iterations: trần an toàn chống lặp vô hạn, KHÔNG phải điều kiện dừng.
+    Vòng lặp chạy tới khi vocab đạt vocab_size. Với shrink_factor 0.75, đi từ
+    ~400k xuống 8k cần khoảng 14 vòng — đặt trần 10 sẽ dừng giữa chừng ở 23k
+    mà không báo gì.
+
+    n_workers: số process cho E-step. None = tự chọn theo số CPU, và chạy đơn
+    nhân khi corpus nhỏ để khỏi trả giá khởi tạo pool.
     """
+    protected = covered_characters(word_freqs, character_coverage)
+    print(f"Character coverage {character_coverage}: giu {len(protected)} ky tu")
+
+    if len(protected) >= vocab_size:
+        raise ValueError(
+            f"character_coverage={character_coverage} giu {len(protected)} ky tu, "
+            f"khong the dat vocab_size={vocab_size}. Ha character_coverage hoac "
+            f"nang vocab_size."
+        )
 
     #1 seed vocab
     vocab = build_seed_vocab(word_freqs, seed_size=seed_size)
     print(f"Seed vocab size: {len(vocab)}")
-    print(f"Initial loss: {compute_loss(word_freqs, vocab):.4f}")
+    print(f"Initial loss: {compute_loss(word_freqs, vocab, n_workers):.4f}")
 
-    #2 EM + prune loop
-    for iteration in range(num_iterations):
-        # Chạy EM vài lần trước khi prune
+    #2 EM + prune loop, chạy tới khi đạt vocab_size
+    reached = False
+    for iteration in range(max_iterations):
         for _ in range(num_sub_iterations):
-            vocab = em_step(word_freqs, vocab)
+            vocab = em_step(word_freqs, vocab, protected, n_workers)
 
-        loss = compute_loss(word_freqs, vocab)
+        loss = compute_loss(word_freqs, vocab, n_workers)
         print(f"Iteration {iteration + 1}: vocab={len(vocab)}, loss={loss:.4f}")
 
-        # Prune nếu vẫn còn lớn hơn target
-        if len(vocab) > vocab_size:
-            vocab = prune_vocab(word_freqs, vocab, target_size=vocab_size)
-            print(f"    After prune: vocab={len(vocab)}")
-
-        # Dừng sớm nếu đã đạt target
         if len(vocab) <= vocab_size:
+            reached = True
             break
+
+        # Cắt dần thay vì nhảy thẳng về đích
+        step_target = max(vocab_size, int(len(vocab) * shrink_factor))
+        pruned = prune_vocab(word_freqs, vocab, step_target, protected)
+        if len(pruned) >= len(vocab):
+            # Không cắt thêm được nữa: đã chạm sàn ký tự nền
+            print(f"    Khong the cat them, dung o {len(vocab)}")
+            break
+        vocab = pruned
+        print(f"    After prune: vocab={len(vocab)}")
+
+    if not reached and len(vocab) > vocab_size:
+        print(
+            f"CANH BAO: dung o {len(vocab)} token, chua dat vocab_size={vocab_size} "
+            f"sau {max_iterations} vong. Nang max_iterations hoac shrink_factor."
+        )
 
     #3 final EM pass để stabilize log-probs sau lần prune cuối
     for _ in range(num_sub_iterations):
-        vocab = em_step(word_freqs, vocab)
+        vocab = em_step(word_freqs, vocab, protected, n_workers)
 
     print(f"\nFinal vocab size: {len(vocab)}")
-    print(f"Final loss: {compute_loss(word_freqs, vocab):.4f}")
+    print(f"Final loss: {compute_loss(word_freqs, vocab, n_workers):.4f}")
 
     return vocab
