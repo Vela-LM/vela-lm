@@ -24,6 +24,7 @@ import torch
 from data.encoder import Encoder
 from inference.generate import decode_output, generate
 from model.lm import VelaLM
+from scripts.finetune import infer_tie_weights
 
 DEFAULT_QUESTIONS = [
     "Xin chào, bạn là ai?",
@@ -69,7 +70,15 @@ def load_model(checkpoint_path: str, device: torch.device) -> VelaLM:
         The model in eval mode.
     """
     ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-    state = ckpt.get("model_state_dict", ckpt)
+    # Trainer.save_checkpoint writes the weights under "model". Guessing the
+    # key and falling back to the whole checkpoint loads nothing at all, and
+    # with strict=False that surfaces only as fluent-looking garbage.
+    if "model" in ckpt:
+        state = ckpt["model"]
+    elif "model_state_dict" in ckpt:
+        state = ckpt["model_state_dict"]
+    else:
+        state = ckpt
 
     cfg_path = os.path.join(os.path.dirname(checkpoint_path), "model_config.json")
     if os.path.exists(cfg_path):
@@ -80,10 +89,6 @@ def load_model(checkpoint_path: str, device: torch.device) -> VelaLM:
     else:
         raise SystemExit(f"No model config beside {checkpoint_path} or inside it.")
 
-    # A checkpoint saved with tied weights has one shared tensor, so infer the
-    # flag from the state dict rather than trusting a config that may not match.
-    tie = "lm_head.weight" not in state or state.get("lm_head.weight") is state.get("token_emb.weight")
-
     model = VelaLM(
         vocab_size=cfg["vocab_size"],
         d_model=cfg["d_model"],
@@ -92,13 +97,15 @@ def load_model(checkpoint_path: str, device: torch.device) -> VelaLM:
         d_ff=cfg["d_ff"],
         max_seq_len=cfg["max_seq_len"],
         dropout=0.0,
-        tie_weights=cfg.get("tie_weights", tie),
+        bias=cfg.get("bias", False),
+        norm_eps=cfg.get("norm_eps", 1e-5),
+        # Read off the weights rather than the sidecar: a checkpoint predating
+        # tie_weights would otherwise pick up today's default.
+        tie_weights=infer_tie_weights(state),
     )
-    missing, unexpected = model.load_state_dict(state, strict=False)
-    if missing:
-        print(f"[ask] thieu khoa: {missing}")
-    if unexpected:
-        print(f"[ask] khoa thua: {unexpected}")
+    # strict: a wrong key here means random weights and plausible-looking
+    # nonsense, which is far worse than a traceback.
+    model.load_state_dict(state, strict=True)
     return model.to(device).eval()
 
 
