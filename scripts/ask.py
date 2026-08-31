@@ -16,15 +16,13 @@ Usage:
 """
 
 import argparse
-import json
-import os
+import sys
 
 import torch
 
 from data.encoder import Encoder
 from inference.generate import decode_output, generate
-from model.lm import VelaLM
-from scripts.finetune import infer_tie_weights
+from inference.service import load_encoder_for_checkpoint, load_model
 
 DEFAULT_QUESTIONS = [
     "Xin chào, bạn là ai?",
@@ -39,6 +37,11 @@ DEFAULT_QUESTIONS = [
     "Một năm có bao nhiêu tháng?",
 ]
 
+# DEFAULT_QUESTIONS = [
+#     "Tóc màu nào sang nhất.",
+#     "Ai là người tạo ra bạn.",
+#     "Mày có bị Gay không?.",
+# ]
 
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments."""
@@ -52,75 +55,30 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--top-k", type=int, default=40)
     parser.add_argument("--top-p", type=float, default=0.9)
     parser.add_argument("--max-new-tokens", type=int, default=80)
+    parser.add_argument("--seed", type=int, default=None, help="Sampling seed; omit for random sampling.")
     parser.add_argument(
         "--question", action="append", default=None, help="Ask this instead of the default set; repeatable."
     )
     return parser.parse_args()
 
 
-def load_model(checkpoint_path: str, device: torch.device) -> VelaLM:
-    """
-    Rebuild the model from the checkpoint's own config and load its weights.
-
-    Args:
-        checkpoint_path: Path to a .pt checkpoint.
-        device: Device to place the model on.
-
-    Returns:
-        The model in eval mode.
-    """
-    ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-    # Trainer.save_checkpoint writes the weights under "model". Guessing the
-    # key and falling back to the whole checkpoint loads nothing at all, and
-    # with strict=False that surfaces only as fluent-looking garbage.
-    if "model" in ckpt:
-        state = ckpt["model"]
-    elif "model_state_dict" in ckpt:
-        state = ckpt["model_state_dict"]
-    else:
-        state = ckpt
-
-    cfg_path = os.path.join(os.path.dirname(checkpoint_path), "model_config.json")
-    if os.path.exists(cfg_path):
-        with open(cfg_path, encoding="utf-8") as f:
-            cfg = json.load(f)
-    elif "model_config" in ckpt:
-        cfg = ckpt["model_config"]
-    else:
-        raise SystemExit(f"No model config beside {checkpoint_path} or inside it.")
-
-    model = VelaLM(
-        vocab_size=cfg["vocab_size"],
-        d_model=cfg["d_model"],
-        n_layers=cfg["n_layers"],
-        n_heads=cfg["n_heads"],
-        d_ff=cfg["d_ff"],
-        max_seq_len=cfg["max_seq_len"],
-        dropout=0.0,
-        bias=cfg.get("bias", False),
-        norm_eps=cfg.get("norm_eps", 1e-5),
-        # Read off the weights rather than the sidecar: a checkpoint predating
-        # tie_weights would otherwise pick up today's default.
-        tie_weights=infer_tie_weights(state),
-    )
-    # strict: a wrong key here means random weights and plausible-looking
-    # nonsense, which is far worse than a traceback.
-    model.load_state_dict(state, strict=True)
-    return model.to(device).eval()
-
-
 def main() -> None:
     """Load the checkpoint and print an answer per question."""
+    # Vietnamese questions and answers contain characters cp1252 consoles
+    # cannot print; the same fix as train_tokenizer.py.
+    sys.stdout.reconfigure(encoding="utf-8")
+
     args = parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    encoder = Encoder.from_file(args.tokenizer)
     model = load_model(args.checkpoint, device)
+    encoder = load_encoder_for_checkpoint(args.tokenizer, args.checkpoint)
     print(f"[ask] {args.checkpoint}  penalty={args.penalty}  device={device}\n")
 
     questions = args.question or DEFAULT_QUESTIONS
     for question in questions:
         ids = torch.tensor([encoder.encode_chat(question)], device=device)
+        generator = torch.Generator(device=device).manual_seed(args.seed) if args.seed is not None else None
         with torch.no_grad():
             out = generate(
                 model,
@@ -132,6 +90,7 @@ def main() -> None:
                 repetition_penalty=args.penalty,
                 eos_token_id=encoder.vocab.eos_id,
                 pad_token_id=encoder.vocab.pad_id,
+                generator=generator,
             )
         answer = decode_output(out[0][ids.shape[1]:].tolist(), encoder)
         print(f"  {question}")

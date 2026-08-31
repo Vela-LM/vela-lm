@@ -89,7 +89,7 @@ class CausalSelfAttention(nn.Module):
         x: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
         kv_cache: Optional[dict] = None,
-    ) -> torch.Tensor:
+    ) -> torch.Tensor | tuple[torch.Tensor, dict]:
         """
         Forward pass.
 
@@ -97,7 +97,7 @@ class CausalSelfAttention(nn.Module):
             x: Input tensor of shape (batch, seq_len, d_model).
             attention_mask: Optional padding mask of shape (batch, seq_len),
                 where 1 marks a real token and 0 marks padding.
-            kv_cache: Not yet supported; see the KV-cache TODO above.
+            kv_cache: Optional prior key/value tensors for incremental decoding.
 
         Returns:
             Output tensor of shape (batch, seq_len, d_model).
@@ -105,9 +105,6 @@ class CausalSelfAttention(nn.Module):
         TODO: Apply RoPE to Q and K before computing attention scores.
         TODO: Store updated K, V in kv_cache for autoregressive generation.
         """
-        if kv_cache is not None:
-            raise NotImplementedError("KV-cache is not supported yet")
-
         B, T, C = x.shape
 
         # Project to Q, K, V
@@ -119,24 +116,37 @@ class CausalSelfAttention(nn.Module):
             return t.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
 
         q, k, v = reshape(q), reshape(k), reshape(v)
+        if kv_cache:
+            k = torch.cat([kv_cache["key"], k], dim=2)
+            v = torch.cat([kv_cache["value"], v], dim=2)
 
         # F.scaled_dot_product_attention already divides by sqrt(head_dim),
         # so no extra scaling is applied here.
         dropout_p = self.dropout if self.training else 0.0
 
-        if attention_mask is None:
+        if attention_mask is None and not kv_cache:
             attn_out = F.scaled_dot_product_attention(
                 q, k, v, dropout_p=dropout_p, is_causal=True
             )
         else:
+            past_length = k.size(2) - T
+            causal = torch.ones(T, k.size(2), dtype=torch.bool, device=x.device).tril(diagonal=past_length)
+            if attention_mask is not None:
+                key_mask = attention_mask.bool().view(B, 1, 1, T)
+                if past_length:
+                    key_mask = torch.cat([torch.ones(B, 1, 1, past_length, dtype=torch.bool, device=x.device), key_mask], dim=-1)
+                causal = causal.view(1, 1, T, k.size(2)) & key_mask
             attn_out = F.scaled_dot_product_attention(
                 q,
                 k,
                 v,
-                attn_mask=self._build_attn_mask(attention_mask, T),
+                attn_mask=causal,
                 dropout_p=dropout_p,
             )
 
         # Merge heads back: (B, n_heads, T, head_dim) -> (B, T, d_model)
         out = attn_out.transpose(1, 2).contiguous().view(B, T, C)
-        return self.out_proj(out)
+        out = self.out_proj(out)
+        if kv_cache is not None:
+            return out, {"key": k, "value": v}
+        return out

@@ -108,7 +108,7 @@ class TransformerBlock(nn.Module):
         x: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
         kv_cache: Optional[dict] = None,
-    ) -> torch.Tensor:
+    ) -> torch.Tensor | tuple[torch.Tensor, dict]:
         """
         Forward pass through one transformer block.
 
@@ -121,7 +121,10 @@ class TransformerBlock(nn.Module):
             Output tensor of shape (batch, seq_len, d_model).
         """
         # Pre-norm attention with residual
-        x = x + self.resid_dropout(self.attn(self.norm1(x), attention_mask, kv_cache))
+        attention = self.attn(self.norm1(x), attention_mask, kv_cache)
+        if kv_cache is not None:
+            attention, kv_cache = attention
+        x = x + self.resid_dropout(attention)
         # Pre-norm FFN with residual
         x = x + self.resid_dropout(self.ffn(self.norm2(x)))
-        return x
+        return (x, kv_cache) if kv_cache is not None else x

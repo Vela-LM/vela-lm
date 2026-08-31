@@ -111,7 +111,9 @@ class VelaLM(nn.Module):
         input_ids: torch.Tensor,
         attention_mask: Optional[torch.Tensor] = None,
         labels: Optional[torch.Tensor] = None,
-    ) -> Tuple[Optional[torch.Tensor], torch.Tensor]:
+        past_key_values: Optional[list[dict]] = None,
+        use_cache: bool = False,
+    ) -> Tuple[Optional[torch.Tensor], torch.Tensor] | Tuple[Optional[torch.Tensor], torch.Tensor, list[dict]]:
         """
         Forward pass.
 
@@ -130,13 +132,19 @@ class VelaLM(nn.Module):
         TODO: Enable gradient checkpointing via torch.utils.checkpoint.
         """
         B, T = input_ids.shape
-        assert T <= self.max_seq_len, f"Sequence length {T} exceeds max {self.max_seq_len}"
+        past_length = 0 if past_key_values is None else past_key_values[0]["key"].size(2)
+        assert T + past_length <= self.max_seq_len, f"Sequence length {T + past_length} exceeds max {self.max_seq_len}"
 
-        positions = torch.arange(T, device=input_ids.device).unsqueeze(0)  # (1, T)
+        positions = torch.arange(past_length, past_length + T, device=input_ids.device).unsqueeze(0)
         x = self.emb_dropout(self.token_emb(input_ids) + self.pos_emb(positions))
 
-        for block in self.blocks:
-            x = block(x, attention_mask=attention_mask)
+        next_key_values = []
+        for index, block in enumerate(self.blocks):
+            if use_cache:
+                x, cache = block(x, attention_mask=attention_mask, kv_cache={} if past_key_values is None else past_key_values[index])
+                next_key_values.append(cache)
+            else:
+                x = block(x, attention_mask=attention_mask)
 
         x = self.norm(x)
         logits = self.lm_head(x)  # (B, T, vocab_size)
@@ -157,7 +165,7 @@ class VelaLM(nn.Module):
                 ignore_index=-100,
             )
 
-        return loss, logits
+        return (loss, logits, next_key_values) if use_cache else (loss, logits)
 
     def num_parameters(self, trainable_only: bool = True) -> int:
         """
