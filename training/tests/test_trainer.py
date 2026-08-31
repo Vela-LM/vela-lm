@@ -43,6 +43,11 @@ assert resolve_device("cuda").type in {"cuda", "cpu"}
 assert resolve_device("cpu").type == "cpu"
 print("OK: device fallback")
 
+# Test 1b: throughput-oriented loader flags retain a CPU-safe configuration.
+cfg = TrainingConfig(device="cpu", use_amp=False, num_workers=0)
+assert cfg.pin_memory and cfg.persistent_workers and cfg.prefetch_factor == 2
+print("OK: throughput defaults")
+
 # Test 2: weight decay applies to matrices only
 t = make_trainer(make_batches(4))
 decay, no_decay = t.optimizer.param_groups

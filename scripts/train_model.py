@@ -76,6 +76,9 @@ def main() -> None:
         seq_len=train_cfg.seq_len,
         batch_size=train_cfg.batch_size,
         num_workers=train_cfg.num_workers,
+        pin_memory=train_cfg.pin_memory,
+        persistent_workers=train_cfg.persistent_workers,
+        prefetch_factor=train_cfg.prefetch_factor,
     )
 
     val_loader = None
@@ -87,6 +90,9 @@ def main() -> None:
             batch_size=train_cfg.batch_size,
             num_workers=train_cfg.num_workers,
             shuffle=False,
+            pin_memory=train_cfg.pin_memory,
+            persistent_workers=train_cfg.persistent_workers,
+            prefetch_factor=train_cfg.prefetch_factor,
         )
     else:
         print(f"[train] no validation data at {data_cfg.val_data_path}, skipping eval")

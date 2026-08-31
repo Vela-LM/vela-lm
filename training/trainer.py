@@ -67,6 +67,12 @@ class Trainer:
         self.config = config
         self.device = resolve_device(config.device)
 
+        # TF32 uses tensor cores for float32 matmuls on Ampere-and-newer CUDA GPUs.
+        # It does not change CPU behavior and can be disabled for strict comparisons.
+        if self.device.type == "cuda":
+            torch.backends.cuda.matmul.allow_tf32 = config.allow_tf32
+            torch.backends.cudnn.allow_tf32 = config.allow_tf32
+
         torch.manual_seed(config.seed)
 
         self.model = model.to(self.device)
@@ -272,7 +278,8 @@ class Trainer:
         cfg = self.config
         accum = max(1, cfg.gradient_accumulation_steps)
 
-        print(f"[trainer] device={self.device} amp={self.use_amp} dtype={cfg.dtype}")
+        tf32 = self.device.type == "cuda" and torch.backends.cuda.matmul.allow_tf32
+        print(f"[trainer] device={self.device} amp={self.use_amp} dtype={cfg.dtype} tf32={tf32}")
         print(f"[trainer] {len(self.train_loader)} batches/epoch, accumulating {accum}")
 
         self.optimizer.zero_grad(set_to_none=True)
@@ -280,7 +287,9 @@ class Trainer:
         epoch = 0
         micro_step = 0
         running_loss = 0.0
+        running_tokens = 0
         started = time.time()
+        last_log = started
 
         while self.global_step < cfg.max_steps:
             if cfg.num_epochs is not None and epoch >= cfg.num_epochs:
@@ -288,6 +297,7 @@ class Trainer:
 
             for batch in self.train_loader:
                 running_loss += self.train_step(batch)
+                running_tokens += batch["input_ids"].numel()
                 micro_step += 1
 
                 if micro_step % accum != 0:
@@ -300,17 +310,22 @@ class Trainer:
                     avg_loss = running_loss / (accum * cfg.log_every_n_steps)
                     lr = self.scheduler.get_last_lr()[0]
                     elapsed = time.time() - started
+                    interval = max(time.time() - last_log, 1e-9)
+                    tokens_per_second = running_tokens / interval
                     print(
                         f"step {self.global_step:>6}  loss {avg_loss:.4f}  "
                         f"ppl {math.exp(min(avg_loss, 20.0)):>9.2f}  lr {lr:.2e}  "
-                        f"grad {grad_norm:.2f}  {elapsed:.1f}s"
+                        f"grad {grad_norm:.2f}  {tokens_per_second:.0f} tok/s  {elapsed:.1f}s"
                     )
                     if self._wandb:
                         self._wandb.log(
-                            {"train/loss": avg_loss, "train/lr": lr, "train/grad_norm": grad_norm},
+                            {"train/loss": avg_loss, "train/lr": lr, "train/grad_norm": grad_norm,
+                             "train/tokens_per_second": tokens_per_second},
                             step=self.global_step,
                         )
                     running_loss = 0.0
+                    running_tokens = 0
+                    last_log = time.time()
 
                 if cfg.eval_every_n_steps and self.global_step % cfg.eval_every_n_steps == 0:
                     metrics = self.evaluate()
