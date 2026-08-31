@@ -7,7 +7,7 @@ temperature scaling, and beam search for autoregressive text generation.
 
 import torch
 import torch.nn.functional as F
-from typing import List, Optional
+from typing import Callable, Iterator, List, Optional
 
 # TODO: Add KV-cache integration for fast incremental decoding
 # TODO: Implement beam search with length normalization
@@ -100,6 +100,10 @@ def generate(
     repetition_penalty: float = 1.0,
     eos_token_id: Optional[int] = None,
     pad_token_id: Optional[int] = None,
+    on_step: Optional[Callable[[dict], None]] = None,
+    trace_top_n: int = 0,
+    generator: Optional[torch.Generator] = None,
+    use_kv_cache: bool = False,
 ) -> torch.Tensor:
     """
     Generate text autoregressively from a prompt.
@@ -116,12 +120,48 @@ def generate(
             Greedy decoding on a small model degenerates into loops without it.
         eos_token_id: Token ID that signals end of sequence.
         pad_token_id: Token ID used to pad sequences that have already finished.
+        on_step: Optional callback receiving observable decoding metadata after
+            each step. It never affects selection, so callers can inspect a
+            run without creating a second generation implementation.
+        trace_top_n: Number of post-processing candidates included in callback
+            metadata. Has no effect unless ``on_step`` is supplied.
+        generator: Optional random generator for reproducible sampling.
 
     Returns:
         LongTensor of shape (batch, prompt_len + n) with the generated IDs.
 
     TODO: Implement KV-cache to avoid re-computing past key-values each step.
     """
+    output = input_ids.clone()
+    for output, _ in generate_stream(
+        model, input_ids, max_new_tokens=max_new_tokens, temperature=temperature,
+        top_k=top_k, top_p=top_p, do_sample=do_sample,
+        repetition_penalty=repetition_penalty, eos_token_id=eos_token_id,
+        pad_token_id=pad_token_id, trace_top_n=trace_top_n, generator=generator,
+        use_kv_cache=use_kv_cache,
+    ):
+        if on_step is not None:
+            on_step(_)
+    return output
+
+
+@torch.inference_mode()
+def generate_stream(
+    model,
+    input_ids: torch.Tensor,
+    max_new_tokens: int = 256,
+    temperature: float = 1.0,
+    top_k: int = 50,
+    top_p: float = 0.9,
+    do_sample: bool = True,
+    repetition_penalty: float = 1.0,
+    eos_token_id: Optional[int] = None,
+    pad_token_id: Optional[int] = None,
+    trace_top_n: int = 0,
+    generator: Optional[torch.Generator] = None,
+    use_kv_cache: bool = False,
+) -> Iterator[tuple[torch.Tensor, dict]]:
+    """Yield each canonical decoder step without re-running prior steps."""
     was_training = model.training
     model.eval()
 
@@ -131,34 +171,58 @@ def generate(
     # Track per sequence, so a sequence that emits EOS early stops contributing
     # instead of appending garbage until the whole batch happens to finish.
     finished = torch.zeros(batch_size, dtype=torch.bool, device=generated.device)
+    past_key_values = None
 
     try:
-        for _ in range(max_new_tokens):
+        for step in range(max_new_tokens):
             # The model asserts on inputs longer than max_seq_len, so keep only
             # the most recent context window.
             context = generated[:, -model.max_seq_len :]
-
-            _, logits = model(context)
-            next_token_logits = logits[:, -1, :]  # (batch, vocab_size)
+            cacheable = use_kv_cache and generated.size(1) <= model.max_seq_len
+            if cacheable and past_key_values is not None:
+                _, logits, past_key_values = model(
+                    generated[:, -1:], past_key_values=past_key_values, use_cache=True
+                )
+            elif cacheable:
+                _, logits, past_key_values = model(context, use_cache=True)
+            else:
+                _, logits = model(context)
+                past_key_values = None
+            raw_logits = logits[:, -1, :]  # (batch, vocab_size)
 
             # Before temperature and filtering: the penalty reshapes the
             # distribution, and the other knobs should act on the result.
-            next_token_logits = repetition_penalty_filter(
-                next_token_logits, generated, repetition_penalty
+            penalized_logits = repetition_penalty_filter(
+                raw_logits, generated, repetition_penalty
             )
 
             greedy = not do_sample or temperature <= 0.0
 
             if greedy:
-                next_token = next_token_logits.argmax(dim=-1, keepdim=True)
+                selection_logits = penalized_logits
+                next_token = selection_logits.argmax(dim=-1, keepdim=True)
             else:
+                selection_logits = penalized_logits
                 if temperature != 1.0:
-                    next_token_logits = next_token_logits / temperature
-                next_token_logits = top_k_filter(next_token_logits, top_k)
-                next_token_logits = top_p_filter(next_token_logits, top_p)
+                    selection_logits = selection_logits / temperature
+                selection_logits = top_k_filter(selection_logits, top_k)
+                selection_logits = top_p_filter(selection_logits, top_p)
 
-                probs = F.softmax(next_token_logits, dim=-1)
-                next_token = torch.multinomial(probs, num_samples=1)
+                probs = F.softmax(selection_logits, dim=-1)
+                next_token = torch.multinomial(probs, num_samples=1, generator=generator)
+
+            probs = F.softmax(selection_logits, dim=-1)
+            chosen_probs = probs.gather(1, next_token)
+            trace_count = min(max(trace_top_n, 0), probs.size(-1))
+            top_probs, top_ids = torch.topk(probs, trace_count, dim=-1) if trace_count else (None, None)
+            trace = {
+                "step": step, "context_ids": context.detach(), "generated_ids": generated.detach(),
+                "raw_logits": raw_logits.detach(), "penalized_logits": penalized_logits.detach(),
+                "selection_logits": selection_logits.detach(), "probabilities": probs.detach(),
+                "token_ids": next_token.detach(), "probabilities_selected": chosen_probs.detach(),
+                "top_token_ids": None if top_ids is None else top_ids.detach(),
+                "top_probabilities": None if top_probs is None else top_probs.detach(), "greedy": greedy,
+            }
 
             if pad_token_id is not None:
                 next_token = torch.where(
@@ -169,6 +233,8 @@ def generate(
 
             generated = torch.cat([generated, next_token], dim=1)
 
+            yield generated, trace
+
             if eos_token_id is not None:
                 finished |= next_token.squeeze(1) == eos_token_id
                 if finished.all():
@@ -176,7 +242,6 @@ def generate(
     finally:
         model.train(was_training)
 
-    return generated
 
 
 def decode_output(token_ids: List[int], tokenizer, skip_special: bool = True) -> str:
