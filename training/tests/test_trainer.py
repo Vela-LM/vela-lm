@@ -46,6 +46,7 @@ print("OK: device fallback")
 # Test 1b: throughput-oriented loader flags retain a CPU-safe configuration.
 cfg = TrainingConfig(device="cpu", use_amp=False, num_workers=0)
 assert cfg.pin_memory and cfg.persistent_workers and cfg.prefetch_factor == 2
+assert not cfg.use_compile and cfg.compile_backend == "aot_eager" and cfg.compile_mode == "default"
 print("OK: throughput defaults")
 
 # Test 2: weight decay applies to matrices only
