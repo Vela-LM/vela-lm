@@ -459,6 +459,9 @@ def build_pretraining_dataloader(
     stride: Optional[int] = None,
     drop_last: bool = False,
     cache_dir: Optional[str] = "data/.token_cache",
+    pin_memory: Optional[bool] = None,
+    persistent_workers: bool = True,
+    prefetch_factor: int = 2,
 ) -> DataLoader:
     """
     Build a DataLoader for pre-training.
@@ -473,6 +476,9 @@ def build_pretraining_dataloader(
         stride: Sliding window stride; defaults to seq_len (no overlap).
         drop_last: Drop a final short batch.
         cache_dir: Where to keep the tokenised stream; None disables caching.
+        pin_memory: Pin host batches for faster CUDA transfers. Defaults to CUDA availability.
+        persistent_workers: Keep worker processes alive between epochs.
+        prefetch_factor: Batches prepared by each worker ahead of consumption.
 
     Returns:
         Configured DataLoader instance.
@@ -489,11 +495,18 @@ def build_pretraining_dataloader(
             "use a shorter seq_len or a larger corpus"
         )
 
+    loader_kwargs = {
+        "batch_size": batch_size,
+        "shuffle": shuffle,
+        "num_workers": num_workers,
+        "drop_last": drop_last,
+        "pin_memory": torch.cuda.is_available() if pin_memory is None else pin_memory,
+    }
+    if num_workers > 0:
+        loader_kwargs["persistent_workers"] = persistent_workers
+        loader_kwargs["prefetch_factor"] = prefetch_factor
+
     return DataLoader(
         dataset,
-        batch_size=batch_size,
-        shuffle=shuffle,
-        num_workers=num_workers,
-        drop_last=drop_last,
-        pin_memory=torch.cuda.is_available(),
+        **loader_kwargs,
     )

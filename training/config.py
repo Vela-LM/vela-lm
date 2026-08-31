@@ -78,6 +78,10 @@ class TrainingConfig:
     # Hardware
     device: str = "cuda"
     num_workers: int = 4
+    pin_memory: bool = True
+    persistent_workers: bool = True
+    prefetch_factor: int = 2
+    allow_tf32: bool = True
     seed: int = 42
 
     # Logging
