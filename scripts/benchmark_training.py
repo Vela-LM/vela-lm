@@ -62,17 +62,33 @@ def main() -> None:
     trainer = Trainer(model, loader, train_cfg)
     trainer.optimizer.zero_grad(set_to_none=True)
     iterator = iter(loader)
+    timings = {"data": 0.0, "forward_backward": 0.0, "optimizer": 0.0}
 
-    def step() -> None:
+    def step(measure: bool = False) -> None:
         nonlocal iterator
         for _ in range(train_cfg.gradient_accumulation_steps):
+            if measure:
+                torch.cuda.synchronize()
+                started = time.perf_counter()
             try:
                 batch = next(iterator)
             except StopIteration:
                 iterator = iter(loader)
                 batch = next(iterator)
+            if measure:
+                torch.cuda.synchronize()
+                timings["data"] += time.perf_counter() - started
+                started = time.perf_counter()
             trainer.train_step(batch)
+            if measure:
+                torch.cuda.synchronize()
+                timings["forward_backward"] += time.perf_counter() - started
+        if measure:
+            started = time.perf_counter()
         trainer._optimizer_step()
+        if measure:
+            torch.cuda.synchronize()
+            timings["optimizer"] += time.perf_counter() - started
 
     for _ in range(args.warmup_steps):
         step()
@@ -80,7 +96,7 @@ def main() -> None:
     torch.cuda.reset_peak_memory_stats()
     started = time.perf_counter()
     for _ in range(args.steps):
-        step()
+        step(measure=True)
     torch.cuda.synchronize()
     elapsed = time.perf_counter() - started
     tokens = args.steps * train_cfg.batch_size * train_cfg.seq_len * train_cfg.gradient_accumulation_steps
@@ -89,7 +105,9 @@ def main() -> None:
         f"batch={train_cfg.batch_size} seq_len={train_cfg.seq_len} amp={train_cfg.dtype} "
         f"compile={train_cfg.use_compile}:{train_cfg.compile_backend} "
         f"steps={args.steps} elapsed={elapsed:.2f}s tok/s={tokens / elapsed:.0f} "
-        f"peak_vram_gb={torch.cuda.max_memory_allocated() / 2**30:.2f}"
+        f"peak_vram_gb={torch.cuda.max_memory_allocated() / 2**30:.2f} "
+        f"data={timings['data'] / elapsed:.1%} forward_backward={timings['forward_backward'] / elapsed:.1%} "
+        f"optimizer={timings['optimizer'] / elapsed:.1%}"
     )
 
 

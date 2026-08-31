@@ -431,8 +431,9 @@ class PretrainingDataset(Dataset):
                 'input_ids':      LongTensor of shape (seq_len,)
                 'labels':         LongTensor of shape (seq_len,), a copy of input_ids.
                                   Do NOT shift here — the model shifts internally.
-                'attention_mask': LongTensor of shape (seq_len,), all ones. Windows
-                                  are always full, so pre-training never pads.
+                Fixed-size windows do not include an attention mask: pre-training
+                never pads, and omitting an all-ones mask enables SDPA's fastest
+                causal kernel.
         """
         if idx < 0:
             idx += len(self)
@@ -445,7 +446,6 @@ class PretrainingDataset(Dataset):
         return {
             "input_ids": window,
             "labels": window.clone(),
-            "attention_mask": torch.ones(self.seq_len, dtype=torch.long),
         }
 
 

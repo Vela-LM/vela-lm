@@ -59,7 +59,7 @@ sample = ds[0]
 assert sample["input_ids"].shape == (16,)
 assert torch.equal(sample["input_ids"], sample["labels"])
 assert sample["labels"].data_ptr() != sample["input_ids"].data_ptr()  # a copy
-assert sample["attention_mask"].sum().item() == 16
+assert "attention_mask" not in sample
 assert sample["input_ids"].dtype == torch.long
 print("OK: unshifted labels")
 
