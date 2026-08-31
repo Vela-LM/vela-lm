@@ -82,6 +82,9 @@ class TrainingConfig:
     persistent_workers: bool = True
     prefetch_factor: int = 2
     allow_tf32: bool = True
+    use_compile: bool = False
+    compile_backend: str = "aot_eager"
+    compile_mode: str = "default"
     seed: int = 42
 
     # Logging

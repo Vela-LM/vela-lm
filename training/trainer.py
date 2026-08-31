@@ -75,7 +75,14 @@ class Trainer:
 
         torch.manual_seed(config.seed)
 
-        self.model = model.to(self.device)
+        self._checkpoint_model = model.to(self.device)
+        self.model = self._checkpoint_model
+        if config.use_compile:
+            if not hasattr(torch, "compile"):
+                raise ValueError("torch.compile is unavailable in this PyTorch build.")
+            self.model = torch.compile(
+                self.model, backend=config.compile_backend, mode=config.compile_mode
+            )
         self.train_loader = train_loader
         self.val_loader = val_loader
         self.global_step = 0
@@ -370,7 +377,7 @@ class Trainer:
 
         torch.save(
             {
-                "model": self.model.state_dict(),
+                "model": self._checkpoint_model.state_dict(),
                 "optimizer": self.optimizer.state_dict(),
                 "scheduler": self.scheduler.state_dict(),
                 "scaler": self.scaler.state_dict(),
@@ -409,7 +416,7 @@ class Trainer:
         using the output matrix for both jobs. Nothing raises and the loss just
         looks bad, so check rather than let it through.
         """
-        if not getattr(self.model, "tie_weights", False):
+        if not getattr(self._checkpoint_model, "tie_weights", False):
             return
 
         head = state.get("lm_head.weight")
@@ -438,7 +445,7 @@ class Trainer:
         ckpt = torch.load(checkpoint_path, map_location=self.device, weights_only=False)
         self._check_tying(ckpt["model"], checkpoint_path)
 
-        missing, unexpected = self.model.load_state_dict(ckpt["model"], strict=False)
+        missing, unexpected = self._checkpoint_model.load_state_dict(ckpt["model"], strict=False)
         if missing:
             print(f"[trainer] missing keys not restored: {sorted(missing)}")
         if unexpected:

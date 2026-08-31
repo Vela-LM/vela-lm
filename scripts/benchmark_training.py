@@ -19,6 +19,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--warmup-steps", type=int, default=5)
     parser.add_argument("--num-workers", type=int, help="Override DataLoader worker count.")
     parser.add_argument("--batch-size", type=int, help="Override training batch size.")
+    parser.add_argument("--compile", action="store_true", help="Benchmark torch.compile for the model.")
+    parser.add_argument("--compile-backend", help="torch.compile backend override.")
     return parser.parse_args()
 
 
@@ -33,6 +35,10 @@ def main() -> None:
         train_cfg.num_workers = args.num_workers
     if args.batch_size is not None:
         train_cfg.batch_size = args.batch_size
+    if args.compile:
+        train_cfg.use_compile = True
+    if args.compile_backend:
+        train_cfg.compile_backend = args.compile_backend
 
     encoder = Encoder.from_file(data_cfg.tokenizer_path)
     model_cfg.vocab_size = encoder.vocab_size
@@ -81,6 +87,7 @@ def main() -> None:
     print(
         f"benchmark device={torch.cuda.get_device_name()} workers={train_cfg.num_workers} "
         f"batch={train_cfg.batch_size} seq_len={train_cfg.seq_len} amp={train_cfg.dtype} "
+        f"compile={train_cfg.use_compile}:{train_cfg.compile_backend} "
         f"steps={args.steps} elapsed={elapsed:.2f}s tok/s={tokens / elapsed:.0f} "
         f"peak_vram_gb={torch.cuda.max_memory_allocated() / 2**30:.2f}"
     )
