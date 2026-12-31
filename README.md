@@ -13,31 +13,22 @@ A language model built from scratch. Unigram LM tokenizer, GPT-style Transformer
 
 ## Key Features
 
-> This is the target feature set. See **Full Pipeline Roadmap** below for what
-> is actually implemented today.
-
 - Unigram LM tokenizer implemented from scratch, Unicode-aware, handles Vietnamese diacritics
 - Subword regularization sampling for robust training (Kudo 2018)
-- GPT-style causal Transformer architecture, configurable from 10M to 100M+ parameters
-- Full training pipeline: data collection, tokenizer, pre-training, fine-tuning, inference
-- Instruction fine-tuning (SFT) with chat template for conversational capability
-- Sampling strategies: greedy, top-k, top-p, temperature
-- Data collection pipeline with crawler, cleaner, and deduplication
-- Bilingual support: English and Vietnamese
-- FastAPI inference server with streaming response
-- WandB logging, checkpoint save/load
+- GPT-style causal Transformer, trained from 7M to 59M parameters so far
+- Pre-training on streamed corpora with a token cache, AMP and optional `torch.compile`
+- Instruction fine-tuning (SFT) with a special-token chat template
+- Sampling: greedy, top-k, top-p, temperature, repetition penalty, KV cache
+- Live decoding playground that shows token candidates step by step
+- WandB logging, checkpoint save/load/resume
+
+Not done yet: the web crawler (`crawl/`), the FastAPI server (`api/`) and multi-GPU training.
 
 ---
 
-## Team
+## Author
 
-| Name | Role | Responsibilities |
-|------|------|-----------------|
-| **Mai Huu Minh Thong** (Tommy Mai) | Project Lead / ML Engineer | Model architecture, tokenizer, training pipeline, project direction |
-| **Le Trung Hieu** | ML Engineer (NLP) | Model training, NLP experiments, evaluation |
-| **Phan Nhat Tien** | Fullstack Engineer | Web interface, model inference API integration |
-| **Phan Quoc Huy** | Fullstack Engineer | Backend services, AI integration and testing |
-| **Aric Nguyen** | Data Engineer (Advisor) | Data pipeline design, large-scale data processing guidance |
+**Mai Huu Minh Thong** (Tommy Mai)
 
 ---
 
@@ -49,44 +40,17 @@ A language model built from scratch. Unigram LM tokenizer, GPT-style Transformer
 
 ## Scale Roadmap
 
-| Stage | Parameters | Purpose |
-|-------|-----------|---------|
-| **v0.1** | 7.3M | Verify full pipeline works end-to-end |
-| **v1.0** | 135M | Actual conversational capability |
+| Version | Config | Parameters | Layers × d_model | Vocab | Context | Status |
+|---------|--------|-----------|------------------|-------|---------|--------|
+| v0.1 | `configs/v0.1-vi.json` | 7.3M | 4 × 256 | 8k | 256 | done |
+| v0.2 | `configs/v0.2-vi.json` | 13.9M | 6 × 384 | 8k | 512 | done |
+| v0.3 | `configs/v0.3-vi.json` | 42.1M | 12 × 512 | 8k | 512 | done |
+| v0.4 | `configs/v0.4-vi.json` | 58.8M | 16 × 512 | 16k | 512 | done |
+| v1.0 | `configs/v1.0.json` | 110M | 12 × 768 | 32k | 1024 | target |
 
-### v0.1 config (pipeline validation, 7.31M parameters)
-
-```python
-config = {
-    "vocab_size":  8_000,
-    "n_layers":    4,
-    "n_heads":     8,
-    "d_model":     256,
-    "d_ff":        1_024,
-    "max_seq_len": 256,
-    "dropout":     0.1,
-}
-# runs on CPU
-```
-
-### v1.0 config (conversational target, 134.9M parameters)
-
-```python
-config = {
-    "vocab_size":  32_000,
-    "n_layers":    12,
-    "n_heads":     12,
-    "d_model":     768,
-    "d_ff":        3_072,
-    "max_seq_len": 1_024,
-    "dropout":     0.1,
-}
-# requires GPU, minimum 8GB VRAM
-```
-
-> Both counts are exact for the configs above, as reported by `VelaLM.num_parameters()`.
-> The v1.0 figure assumes untied embeddings; tying `lm_head` to `token_emb`
-> (see the TODO in `model/lm.py`) would bring it down to 110.3M.
+Counts come from `VelaLM.num_parameters()` with tied embeddings, except v0.1,
+which was trained before tying (5.3M tied). Each size was chosen from the
+available corpus, near Chinchilla's 20 tokens per parameter.
 
 ---
 
@@ -120,6 +84,14 @@ Perplexity here is not comparable to published WikiText or GPT-2 numbers, or to
 the English run below: it depends entirely on the tokenizer and vocabulary. Use
 it to compare this model against itself across runs, nothing else.
 
+### v0.1 -- WikiText-2, English (pipeline check)
+
+| Metric | Value |
+|--------|-------|
+| Training tokens | 41M (13.8 epochs on 10.4MB) |
+| Final validation perplexity | 60.42 |
+| Training time | 4m 42s |
+
 ### v0.2 (13.9M parameters) -- full Vietnamese Wikipedia
 
 | Metric | v0.1 | v0.2 |
@@ -145,7 +117,79 @@ Raising the context to 512 also recovered most of the SFT data: pairs dropped
 for exceeding the context fell from 18,237 to 2,244, so 63,855 pairs trained
 instead of 47,862.
 
-### v0.4 (58.8M parameters) -- 16k tokenizer, FineWeb-VI + Wikipedia
+#### v0.2: repetition penalty scales with the model
+
+The setting that worked for v0.1 is wrong for v0.2, and the failure is not
+subtle. At `repetition_penalty=1.15`, v0.2 is *worse* than v0.1 despite half
+the perplexity:
+
+```
+Kể tên ba loại trái cây.
+1.15 ->  1. Cây trồng 2. Cây trồng ... 12. Cây trồng 11. Cây trồng   [never stops]
+1.8  ->  1. Cây trồng 2. Thực phẩm 3. Cà phê 4. Rượu 5. Rau
+         7. Cây xanh 8. Cây cam 9. Cây chanh                          [stops]
+```
+
+Lower perplexity means a sharper distribution, so the gap between the best
+token and the rest is larger. A divisive penalty removes a *proportion* of that
+gap, so the same constant strips proportionally less advantage from a confident
+model. The better the model, the harder the penalty has to push. Treat it as a
+per-checkpoint setting, not a constant.
+
+**How far to push it, measured.** Fifteen questions across greetings, facts,
+lists, explanations, creative prompts and arithmetic, greedy, 60 tokens:
+
+| penalty | usable answers | empty | ran on | distinct-3 | mean logprob |
+|---------|---------------|-------|--------|-----------|--------------|
+| 1.0 | 1/15 | 1 | 13 | 0.374 | -0.551 |
+| 1.2 | 5/15 | 1 | 9 | 0.753 | -0.801 |
+| **1.3** | **8/15** | **0** | 7 | 0.888 | **-1.003** |
+| 1.5 | 8/15 | 0 | 7 | 0.956 | -1.343 |
+| 1.8 | 7/15 | 2 | 6 | 1.000 | -1.851 |
+| 2.5 | 7/15 | 2 | 6 | 1.000 | -2.010 |
+
+"Usable" excludes answers that terminate in under five tokens. "Mean logprob"
+is what the model assigns to its own output *without* the penalty applied --
+a proxy for how natural the text is, and the price paid for diversity.
+
+**1.3 is the setting.** Usable answers peak at 1.3-1.5 and fall again at 1.8,
+and the reason is a trap worth naming: past 1.5 the model starts returning
+*empty* answers. The penalty pushes down every token that already appeared, and
+EOS never appears in a prompt, so it is the one token never penalised. Raise the
+penalty far enough and EOS wins by default -- termination rate goes up while
+answer quality goes down. A metric that only counts "did it stop" reports that
+as an improvement.
+
+Between 1.3 and 1.5, both give 8/15, but 1.3 costs less fluency (-1.003 against
+-1.343) and it shows:
+
+```
+1.3 -> Mùa thu là một ngày đẹp trời, với những cơn gió mạnh và đầy sức sống.
+1.5 -> Mùa xuân là ngày sinh nhật của người dân địa phương và đã trải qua
+       nhiều khó khăn trong việc tìm kiếm những gì họ đang làm.
+```
+
+Asked for a sentence about autumn, 1.3 writes about autumn and 1.5 drifts to
+spring and then to something else entirely.
+
+Some prompts stay broken at every setting. `Kể tên ba loại trái cây` repeats one
+item until 1.8, which is exactly where other prompts start collapsing to empty.
+One decoding constant does not fix a model this small.
+
+#### v0.2: what still does not work
+
+Knowledge. `Thủ đô của Việt Nam là gì?` answers `Thủ đô của Việt Nam là thủ đô
+của Việt Nam` -- grammatical, empty. At a higher penalty it reaches
+`thủ phủ của nước này bao gồm các thành phố lớn như Hà Nội`, which at least
+names the right city, but cannot state the fact plainly.
+
+13.9M parameters is roughly 3.5MB of storage at the rough industry figure of
+two bits per parameter, and Vietnamese grammar, spelling, diacritics and
+sentence structure compete for the same space. Halving perplexity did not
+change this and more of the same will not either. Reliable factual answers
+start somewhere above a billion parameters.
+
+### v0.3 and v0.4 (42.1M and 58.8M parameters) -- FineWeb-VI + Wikipedia
 
 | Metric | v0.3 | v0.4 |
 |--------|------|------|
@@ -238,91 +282,11 @@ spelling and register already occupy. The lever for the next step is more
 *clean* pre-training tokens (the FineWeb-VI share still bleeds SEO
 boilerplate into samples), not more SFT epochs.
 
-### Repetition penalty scales with the model
-
-The setting that worked for v0.1 is wrong for v0.2, and the failure is not
-subtle. At `repetition_penalty=1.15`, v0.2 is *worse* than v0.1 despite half
-the perplexity:
-
-```
-Kể tên ba loại trái cây.
-1.15 ->  1. Cây trồng 2. Cây trồng ... 12. Cây trồng 11. Cây trồng   [never stops]
-1.8  ->  1. Cây trồng 2. Thực phẩm 3. Cà phê 4. Rượu 5. Rau
-         7. Cây xanh 8. Cây cam 9. Cây chanh                          [stops]
-```
-
-Lower perplexity means a sharper distribution, so the gap between the best
-token and the rest is larger. A divisive penalty removes a *proportion* of that
-gap, so the same constant strips proportionally less advantage from a confident
-model. The better the model, the harder the penalty has to push. Treat it as a
-per-checkpoint setting, not a constant.
-
-**How far to push it, measured.** Fifteen questions across greetings, facts,
-lists, explanations, creative prompts and arithmetic, greedy, 60 tokens:
-
-| penalty | usable answers | empty | ran on | distinct-3 | mean logprob |
-|---------|---------------|-------|--------|-----------|--------------|
-| 1.0 | 1/15 | 1 | 13 | 0.374 | -0.551 |
-| 1.2 | 5/15 | 1 | 9 | 0.753 | -0.801 |
-| **1.3** | **8/15** | **0** | 7 | 0.888 | **-1.003** |
-| 1.5 | 8/15 | 0 | 7 | 0.956 | -1.343 |
-| 1.8 | 7/15 | 2 | 6 | 1.000 | -1.851 |
-| 2.5 | 7/15 | 2 | 6 | 1.000 | -2.010 |
-
-"Usable" excludes answers that terminate in under five tokens. "Mean logprob"
-is what the model assigns to its own output *without* the penalty applied --
-a proxy for how natural the text is, and the price paid for diversity.
-
-**1.3 is the setting.** Usable answers peak at 1.3-1.5 and fall again at 1.8,
-and the reason is a trap worth naming: past 1.5 the model starts returning
-*empty* answers. The penalty pushes down every token that already appeared, and
-EOS never appears in a prompt, so it is the one token never penalised. Raise the
-penalty far enough and EOS wins by default -- termination rate goes up while
-answer quality goes down. A metric that only counts "did it stop" reports that
-as an improvement.
-
-Between 1.3 and 1.5, both give 8/15, but 1.3 costs less fluency (-1.003 against
--1.343) and it shows:
-
-```
-1.3 -> Mùa thu là một ngày đẹp trời, với những cơn gió mạnh và đầy sức sống.
-1.5 -> Mùa xuân là ngày sinh nhật của người dân địa phương và đã trải qua
-       nhiều khó khăn trong việc tìm kiếm những gì họ đang làm.
-```
-
-Asked for a sentence about autumn, 1.3 writes about autumn and 1.5 drifts to
-spring and then to something else entirely.
-
-Some prompts stay broken at every setting. `Kể tên ba loại trái cây` repeats one
-item until 1.8, which is exactly where other prompts start collapsing to empty.
-One decoding constant does not fix a model this small.
-
-### What still does not work
-
-Knowledge. `Thủ đô của Việt Nam là gì?` answers `Thủ đô của Việt Nam là thủ đô
-của Việt Nam` -- grammatical, empty. At a higher penalty it reaches
-`thủ phủ của nước này bao gồm các thành phố lớn như Hà Nội`, which at least
-names the right city, but cannot state the fact plainly.
-
-13.9M parameters is roughly 3.5MB of storage at the rough industry figure of
-two bits per parameter, and Vietnamese grammar, spelling, diacritics and
-sentence structure compete for the same space. Halving perplexity did not
-change this and more of the same will not either. Reliable factual answers
-start somewhere above a billion parameters.
-
-### v0.1 -- WikiText-2, English (pipeline check)
+### v1.0 (110M parameters, target)
 
 | Metric | Value |
 |--------|-------|
-| Training tokens | 41M (13.8 epochs on 10.4MB) |
-| Final validation perplexity | 60.42 |
-| Training time | 4m 42s |
-
-### v1.0 (135M parameters)
-
-| Metric | Value |
-|--------|-------|
-| Parameters | 134,911,488 |
+| Parameters | 110,335,488 |
 | Training tokens | TBD |
 | Final perplexity | TBD |
 | Hardware | TBD |
@@ -504,8 +468,9 @@ EM itself was never the bottleneck: one `em_step` over 25k unique words takes
 - [x] Top-k sampling
 - [x] Top-p (nucleus) sampling
 - [x] Temperature scaling
-- [ ] Repetition penalty
-- [ ] KV-cache (generation currently recomputes the full context each step)
+- [x] Repetition penalty (best value is per checkpoint, `scripts/sweep_penalty.py`)
+- [x] KV cache and streaming generation (`generate_stream`)
+- [x] Live decoding playground (`scripts/thinking_server.py`) and attention report (`scripts/visualize_thinking.py`)
 
 **Milestone**: model generates coherent text given a prompt
 
@@ -574,7 +539,7 @@ template works because that one vector climbed out of the noise.
 - [ ] Perplexity on test set
 - [ ] BLEU score on held-out generations
 - [ ] Manual quality check: coherence, relevance, language correctness
-- [ ] Side-by-side comparison: v0.1 (7.3M) vs v1.0 (135M) on same prompts
+- [ ] Side-by-side comparison: v0.1 (7.3M) vs v1.0 (110M) on same prompts
 
 ### Phase 8 -- API
 - [ ] FastAPI server (`api/main.py`)
@@ -588,80 +553,43 @@ template works because that one vector climbed out of the noise.
 
 ```
 vela-lm/
-├── crawl/
-│   ├── web_crawler.py      # crawl raw text from web sources
-│   ├── cleaner.py          # clean HTML, normalize encoding
-│   ├── dedup.py            # exact and near deduplication
-│   ├── formatter.py        # output plain text per document
-│   └── sft_scraper.py      # scrape Q&A pairs for SFT
-├── docs/
-│   └── architecture.svg    # architecture diagram
-├── tokenizer/
-│   ├── normalizer.py       # Unicode NFC, Vietnamese diacritic handling
-│   ├── pretokenizer.py     # whitespace split, ▁ boundary marker
-│   ├── unigram.py          # Unigram LM: seed vocab, Viterbi, EM, pruning
-│   ├── trainer.py          # stream corpus, count word freqs, train
-│   ├── tokenizer_io.py     # save/load vocab as JSON
-│   ├── sampler.py          # subword regularization sampling
-│   └── tests/
-│       ├── test_unigram.py
-│       ├── test_pretokenizer.py
-│       ├── test_trainer.py
-│       ├── test_sampler.py
-│       ├── test_io.py
-│       ├── benchmark.py
-│       └── fixtures/
-├── data/
-│   ├── vocab.py            # special tokens, token to ID mapping
-│   ├── encoder.py          # text to ID conversion, encode/decode
-│   ├── dataset.py          # pre-training DataLoader
-│   ├── sft_dataset.py      # instruction fine-tuning DataLoader
-│   └── tests/
-│       ├── test_encoder.py
-│       └── test_dataset.py
-├── model/
-│   ├── attention.py        # causal multi-head self-attention
-│   ├── transformer.py      # transformer block
-│   └── lm.py               # full model
-├── training/
-│   ├── trainer.py          # training loop
-│   ├── config.py           # hyperparameters
-│   └── tests/
-│       └── test_trainer.py
-├── configs/
-│   ├── v0.1.json           # 7.3M params, CPU
-│   └── v1.0.json           # 135M params, GPU
-├── inference/
-│   ├── generate.py         # text generation and sampling
-│   └── tests/
-│       └── test_generate.py
-├── api/
-│   └── main.py             # FastAPI server
+├── tokenizer/          # Unigram LM tokenizer: normalizer, pre-tokenizer, EM, sampler
+├── data/               # vocab + special tokens, encoder, pre-training and SFT datasets
+├── model/              # attention (KV cache), transformer block, VelaLM
+├── training/           # trainer loop and JSON config loading
+├── inference/          # sampling, streaming generation, checkpoint loading
 ├── scripts/
-│   ├── collect_data.py     # run full data collection pipeline
-│   ├── train_tokenizer.py  # train Unigram LM tokenizer on corpus
-│   ├── train_model.py
-│   ├── finetune.py
-│   ├── prepare_data.py     # build a corpus from a public dataset
-│   ├── smoke_test.py       # end-to-end pipeline check on the fixture corpus
-│   └── tests/
-│       └── test_prepare_data.py
-├── checkpoints/            # (gitignored) saved model weights
-├── data/raw/               # (gitignored) raw corpus files
-├── data/processed/         # (gitignored) cleaned and tokenized data
-├── .gitignore
-├── requirements.txt
-└── README.md
+│   ├── prepare_data.py         # build a corpus or SFT set from a public dataset
+│   ├── train_tokenizer.py      # train the Unigram vocab
+│   ├── build_token_cache.py    # pre-encode a corpus for training
+│   ├── train_model.py          # pre-train from a config
+│   ├── finetune.py             # SFT from a pre-trained checkpoint
+│   ├── ask.py                  # ask a checkpoint a fixed question set
+│   ├── thinking_server.py      # live decoding playground (+ playground/)
+│   ├── visualize_thinking.py   # HTML report of candidates and attention
+│   ├── sweep_penalty.py        # repetition penalty sweep
+│   ├── measure_fertility.py    # tokens per word on a corpus sample
+│   ├── benchmark_training.py   # training throughput benchmark
+│   ├── probe_throughput.py     # throughput and VRAM probe per model size
+│   └── smoke_test.py           # end-to-end check on the fixture corpus
+├── configs/            # v0.1 to v0.4 and the v1.0 target
+├── crawl/              # web crawler (stub)
+├── api/                # FastAPI server (stub)
+└── docs/architecture.svg
 ```
+
+Each package keeps its tests in `tests/`. `checkpoints/`, `data/processed*/`,
+`data/sft-*/` and `tokenizer/artifacts/` are gitignored.
 
 ---
 
 ## Hardware Requirements
 
-| Stage | Minimum | Recommended |
-|-------|---------|-------------|
-| v0.1, 7.3M parameters | CPU only | Any GPU |
-| v1.0, 135M parameters | 8GB VRAM | 16GB+ VRAM |
+| Stage | Minimum | Used here |
+|-------|---------|-----------|
+| v0.1, 7.3M parameters | CPU only | RTX 4060, 8m |
+| v0.4, 58.8M parameters | 8GB VRAM | RTX 4060, 9h |
+| v1.0, 110M parameters | 8GB VRAM | - |
 
 ---
 
@@ -676,79 +604,69 @@ source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-All commands are run as modules from the repository root, so that the packages
-(`tokenizer`, `data`, `model`, ...) resolve:
+All commands run as modules from the repository root.
 
-Build a corpus. Phase 0.5 builds one by crawling, which is the path to the
-10GB+ that v1.0 needs, but the sources listed above are downloadable and v0.1
-only needs a few hundred MB, so pre-training does not have to wait on the crawler:
-```bash
-python -m scripts.prepare_data --source wikitext-2                 # English, ~13MB, quick check
-python -m scripts.prepare_data --source wikipedia-vi --limit-mb 500  # Vietnamese, the real v0.1 corpus
-```
-
-Check the pipeline end to end on the bundled fixture corpus — trains a tokenizer,
-encodes text, trains a small model, and generates from it in about a minute:
+Check the whole pipeline on the bundled fixture corpus, in about a minute:
 ```bash
 python -m scripts.smoke_test
 ```
 
-Train the tokenizer on a real corpus:
+Build a corpus and SFT data:
+```bash
+python -m scripts.prepare_data --source wikitext-2                    # English, ~13MB
+python -m scripts.prepare_data --source wikipedia-vi --limit-mb 500   # Vietnamese
+python -m scripts.prepare_data --source bactrian-vi                   # SFT pairs
+```
+
+Train the tokenizer:
 ```bash
 python -m scripts.train_tokenizer \
-  --corpus data/processed/corpus.txt \
+  --corpus data/processed/train/corpus.txt \
   --vocab-size 8000 \
   --output tokenizer/artifacts/vocab.json
 ```
 
-`--seed-size` caps the seed substring vocabulary and is what bounds peak memory;
-`--max-word-length` splits URL-like runs before segmentation. See the scaling
-note under Phase 1.
+`--seed-size` bounds peak memory; `--max-word-length` splits URL-like runs. See
+the scaling note under Phase 1.
 
-Pre-train:
+Pre-train, then fine-tune:
 ```bash
-python -m scripts.train_model --config configs/v0.1.json
-python -m scripts.train_model --config configs/v0.1.json --resume checkpoints/v0.1/step_500.pt
+python -m scripts.train_model --config configs/v0.4-vi.json
+python -m scripts.train_model --config configs/v0.4-vi.json --resume checkpoints/v0.4-vi/step_4000.pt
+
+python -m scripts.finetune --checkpoint checkpoints/v0.4-vi/final.pt \
+  --tokenizer tokenizer/artifacts/vocab-vi-16k.json \
+  --sft-data data/sft-vi/sft_train.jsonl --val-data data/sft-vi/sft_val.jsonl \
+  --output-dir checkpoints/sft-v0.4 --epochs 3 --lr 2e-5 --batch-size 8
 ```
 
-`configs/v0.1.json` and `configs/v1.0.json` hold the two configurations from the
-Scale Roadmap above. A config file has up to three sections — `model`,
-`training` and `data` — and an unknown field is an error rather than a silent
-default, so a typo cannot quietly leave a hyperparameter unset. `vocab_size` is
-always taken from the tokenizer artifact, overriding whatever the config says.
+A config has up to three sections, `model`, `training` and `data`. An unknown
+field is an error, so a typo cannot silently leave a hyperparameter unset.
+`vocab_size` always comes from the tokenizer artifact.
+
+Ask the model:
+```bash
+python -m scripts.ask --checkpoint checkpoints/sft-v0.4/final.pt \
+  --tokenizer tokenizer/artifacts/vocab-vi-16k.json --question "Thủ đô của Việt Nam là gì?"
+
+python -m scripts.thinking_server --checkpoint checkpoints/sft-v0.4/final.pt \
+  --tokenizer tokenizer/artifacts/vocab-vi-16k.json    # http://127.0.0.1:8000
+```
 
 Run the tests:
 ```bash
-python -m tokenizer.tests.test_unigram
-python -m tokenizer.tests.test_pretokenizer
-python -m tokenizer.tests.test_sampler
-python -m tokenizer.tests.test_io
-python -m tokenizer.tests.test_trainer
-python -m data.tests.test_encoder
-python -m data.tests.test_dataset
-python -m scripts.tests.test_prepare_data
-python -m inference.tests.test_generate
-python -m training.tests.test_trainer
+python -m pytest                              # every tests/ folder
+python -m tokenizer.tests.test_parallel       # multiprocess, needs its own __main__
 ```
-
-The remaining entry points exist but are not wired up yet:
-
-```bash
-python -m scripts.collect_data   # Phase 0.5 -- crawl/ modules are stubs
-python -m scripts.finetune       # Phase 6  -- data/sft_dataset.py is a stub
-```
-
-There is no generation CLI yet; use `inference.generate.generate()` directly,
-as `scripts/smoke_test.py` does.
 
 ---
 
 ## Requirements
 
 - Python 3.10+
-- PyTorch 2.0+
-- CUDA 11.8+ (optional for v0.1, required for v1.0)
-- requests, beautifulsoup4, tqdm (for data collection)
+- PyTorch 2.0+, CUDA for anything above v0.1
+- `datasets` for `prepare_data`, `fastapi` + `uvicorn` for the playground
+- `wandb` optional, for training logs
 
 ---
 
