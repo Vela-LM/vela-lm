@@ -1,10 +1,13 @@
 import math
 import random
+import sys
 import time
 from collections import Counter
 
 from tokenizer.sampler import get_all_paths, sample_segment
 from tokenizer.unigram import build_seed_vocab
+
+sys.stdout.reconfigure(encoding="utf-8")
 
 vocab = build_seed_vocab({"▁hello": 100, "▁help": 60, "▁world": 40})
 
