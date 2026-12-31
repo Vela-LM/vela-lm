@@ -223,3 +223,14 @@ tokenizer/artifacts/
 
 # tokenised corpus cache
 data/.token_cache/
+
+# local corpora, SFT data and generated reports
+data/processed-*/
+data/sft-*/
+data/test/
+reports/
+
+# machine-specific launchers (hard-coded paths, temp log locations)
+ask_demo.bat
+sft_run.bat
+tail_train.bat
