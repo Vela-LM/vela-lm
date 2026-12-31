@@ -72,6 +72,10 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     """Entry point: parse args, train the tokenizer, and report a sample encoding."""
+    # Sample encodings contain U+2581 (▁), which cp1252 consoles cannot print,
+    # crashing the script after the vocab has already been saved.
+    sys.stdout.reconfigure(encoding="utf-8")
+
     args = parse_args()
 
     if not os.path.isfile(args.corpus):
