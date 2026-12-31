@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VelaLM Playground</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <h1>VelaLM inference playground</h1>
+    <p class="sub">Observable decoding only: tokenization, candidate distribution, selected token and EOS. The decoder is the same shared implementation used by <code>scripts.ask</code>.</p>
+    <section class="layout">
+      <div class="card">
+        <label for="question">Câu hỏi</label>
+        <textarea id="question">Thủ đô của Việt Nam là gì?</textarea>
+        <div class="controls">
+          <div><label for="checkpoint">Checkpoint</label><select id="checkpoint"></select></div>
+          <div><label for="tokenizer">Tokenizer</label><select id="tokenizer"></select></div>
+          <div><label for="penalty">Penalty</label><input id="penalty" type="number" min="1" max="3" step=".05"></div>
+          <div><label for="temperature">Temperature</label><input id="temperature" type="number" min="0" max="2" step=".05"></div>
+          <div><label for="topK">Top-K</label><input id="topK" type="number" min="0" max="1000"></div>
+          <div><label for="topP">Top-P</label><input id="topP" type="number" min=".01" max="1" step=".05"></div>
+          <div><label for="maxTokens">Max new tokens</label><input id="maxTokens" type="number" min="1" max="200"></div>
+          <div><label for="topN">Top N candidates</label><select id="topN"><option>5</option><option>10</option><option>20</option></select></div>
+        </div>
+        <div class="toggles">
+          <label><input id="greedy" type="checkbox"> Greedy decoding</label>
+          <label><input id="live" type="checkbox" checked> Live token visualization</label>
+          <label><input id="probabilities" type="checkbox" checked> Probability visualization</label>
+          <label><input id="debug" type="checkbox"> Debug metadata</label>
+        </div>
+        <button id="send">Generate</button> <span class="muted" id="status"></span>
+      </div>
+      <div class="card"><label>Output</label><div class="answer" id="answer">Chưa có câu trả lời.</div></div>
+    </section>
+    <section class="card">
+      <div class="tabs">
+        <button class="tab active" data-tab="generation">Generation</button>
+        <button class="tab" data-tab="tokens">Tokens</button>
+        <button class="tab" data-tab="debugPanel">Debug</button>
+      </div>
+      <div id="generation" class="panel active"></div>
+      <div id="tokens" class="panel"><p class="muted">Prompt token IDs will appear when generation starts.</p></div>
+      <div id="debugPanel" class="panel"><p class="muted">Enable debug metadata to inspect the decoder pipeline.</p></div>
+    </section>
+  </main>
+  <script src="/assets/app.js"></script>
+</body>
+</html>
