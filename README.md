@@ -145,6 +145,99 @@ Raising the context to 512 also recovered most of the SFT data: pairs dropped
 for exceeding the context fell from 18,237 to 2,244, so 63,855 pairs trained
 instead of 47,862.
 
+### v0.4 (58.8M parameters) -- 16k tokenizer, FineWeb-VI + Wikipedia
+
+| Metric | v0.3 | v0.4 |
+|--------|------|------|
+| Parameters | 42,132,480 | 58,813,440 |
+| Architecture | 12L × d512, 8 heads | 16L × d512, 8 heads |
+| Tokenizer | 8,000 Unigram, 1.243 tok/word | 16,000 Unigram, 1.150 tok/word |
+| Corpus | Wikipedia vi 1.33GB | Wikipedia vi 1.33GB + FineWeb-VI 4.16GB |
+| Training tokens | 1.008B (0.89 epochs) | 1.052B (1.00 epoch) |
+| Pre-training | 6.2h (82,000 steps, ~45k tok/s) | 8h 59m (128,358 steps, ~32.5k tok/s) |
+| Validation perplexity, pre-trained | 26.18 | 36.44 |
+| Validation perplexity, after SFT | 8.76 (SFT val) | 11.57 (SFT val) |
+| Hardware | RTX 4060, bf16 | RTX 4060, bf16 |
+
+Two rows, two different tokenizers, so the perplexities **do not compare
+directly** — v0.4 tokens average 4.0 chars against 3.7 for v0.3, so the
+same text costs fewer but longer tokens and per-token loss is higher at
+identical quality. The fair unit is bits per character over identical text.
+On the held-out pre-training validation split (42,334,329 chars) v0.3 is
+**1.275 bits/char**, v0.4 is **1.299 bits/char** — a **1.9% regression**.
+On the SFT validation split, measured strictly over response tokens (the
+only tokens the SFT loss covers, 3.78 vs 4.03 chars per response token),
+v0.3 is **0.828 bits/char**, v0.4 is **0.877 bits/char** — **5.9% worse**.
+The 40% more parameters did not buy lower entropy on this mix. The mix
+itself is the likely cause: v0.4 added 4.16GB of FineWeb-VI whose SEO
+boilerplate still bleeds verbatim into samples. What the 16k vocab *did*
+buy is measured: fertility 1.150 against 1.244 tokens per word on the same
+20k-doc sample (seed 42), so every 512-token window carries ~8% more text,
+and SFT drops fell to 1,860 pairs against v0.3's 2,244.
+
+The size again came from the data, not preference. Chinchilla puts the
+optimum at 20 tokens per parameter; 58.8M against 1.05B tokens is 17.9 —
+11% short of the 1.18B Chinchilla target. v0.3 at 23.9 tok/param is 20%
+*over* its 0.84B target, so an extra night of training on the same
+1.14B-token 8k cache would push further into memorisation. For v0.4 the
+remaining 11% of the gap costs ~126M *new* tokens, not another epoch.
+
+**SFT.** 64,239 of 66,099 Bactrian-X vi pairs fit at seq 512 with the 16k
+tokenizer (1,860 dropped, 2.8%, against v0.3's 2,244), 3 epochs, 24,090
+steps at lr 2e-5; data in `data/sft-vi`, checkpoints in
+`checkpoints/sft-v0.4`. Final validation on the held-out 643 SFT
+pairs: **11.57 ppl (2.4483 loss, 0.877 bits/response-char)** against
+v0.3's **8.76 ppl (2.1703, 0.828)** — the same 6% regression as pre-
+training, so it is not an SFT artefact but the corpus mix. The same
+question set now gets *terminated* answers with the numbered-list format
+instead of encyclopedia continuations.
+
+**The repetition penalty moved again.** Same protocol as the v0.2 sweep —
+fifteen questions across greetings, facts, lists, explanations, creative
+prompts and arithmetic, greedy, 60 tokens (`scripts/sweep_penalty.py`):
+
+| penalty | usable | empty | ran on | distinct-3 | mean logprob |
+|---------|--------|-------|--------|-----------|--------------|
+| 1.0 | 8/15 | 0 | 7 | 0.710 | -0.745 |
+| 1.2 | 7/15 | 0 | 8 | 0.860 | -0.890 |
+| 1.3 | 9/15 | 0 | 6 | 0.935 | -0.955 |
+| **1.5** | **10/15** | **0** | 5 | 0.994 | **-1.148** |
+| 1.8 | 9/15 | 0 | 5 | 1.000 | -1.657 |
+| 2.5 | 8/15 | 0 | 6 | 1.000 | -1.918 |
+
+For v0.3 on the identical question set and protocol, the peak sits at 1.8
+(9/15 usable, -1.459 logprob); v0.4 peaks at 1.5. The per-checkpoint rule
+from v0.2 holds, but the direction flipped — the sharper 16k distribution
+does not simply demand a harder push this time. One thing did not change:
+zero empty answers at any penalty, including 2.5, whereas v0.2 produced two
+empties at 1.8. The EOS-wins-by-default collapse needs an under-trained
+model to happen.
+
+The samples show why 1.5 is the v0.4 setting:
+
+```
+Thủ đô của Việt Nam là gì?
+1.0 -> ... thành phố Hà Nội và thành phố Hà Nội là thành phố Hà Nội và ...   [never stops]
+1.3 -> ... thành phố Hà Nội và thành phố Hồ chí Minh là thành phố Hà Nội ... [still loops]
+1.5 -> Thủ đô của Việt Nam là thành phố Hà Nội và có diện tích khoảng
+       2 triệu km².                                                          [stops]
+```
+
+1.5 stops and names the right city for the first time in the project's
+history — then hallucinates the area. It still cannot count either:
+`Một năm có bao nhiêu tháng?` answers "khoảng 2 triệu tháng" at 1.5. At
+1.8 the capital question drifts to the prime minister entirely, which is
+the distinct-3 reaching 1.000 while meaning leaves the room.
+
+**What v0.4 confirms.** +40% parameters on a Chinchilla-matched corpus
+bought format stability and the first correct capital answer, and did not
+buy reliable facts, counting, or stable multi-item lists. The 2-bit-per-
+parameter storage argument from v0.2 still binds: 58.8M parameters is
+~15MB, and arithmetic plus world knowledge do not fit in what grammar,
+spelling and register already occupy. The lever for the next step is more
+*clean* pre-training tokens (the FineWeb-VI share still bleeds SEO
+boilerplate into samples), not more SFT epochs.
+
 ### Repetition penalty scales with the model
 
 The setting that worked for v0.1 is wrong for v0.2, and the failure is not
