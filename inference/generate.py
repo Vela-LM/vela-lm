@@ -9,7 +9,6 @@ import torch
 import torch.nn.functional as F
 from typing import Callable, Iterator, List, Optional
 
-# TODO: Add KV-cache integration for fast incremental decoding
 # TODO: Implement beam search with length normalization
 # TODO: Support batched generation with dynamic padding
 
@@ -129,8 +128,6 @@ def generate(
 
     Returns:
         LongTensor of shape (batch, prompt_len + n) with the generated IDs.
-
-    TODO: Implement KV-cache to avoid re-computing past key-values each step.
     """
     output = input_ids.clone()
     for output, _ in generate_stream(

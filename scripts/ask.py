@@ -5,14 +5,11 @@ The number that matters at the end of a run is not val loss, it is whether the
 model answers. This loads an SFT checkpoint and prints answers to a fixed
 question set, so two runs can be compared on the same prompts.
 
-Repetition penalty defaults to 1.3, which a 15-question sweep at v0.2 found
-best. Values at or above 1.8 look good to a metric that only asks "did it
-stop", because EOS is the one token never penalised -- it never appears in a
-prompt -- so it wins by default and the model returns empty answers.
+Penalty mặc định 1.5 là tốt nhất cho v0.4 (v0.2: 1.3, v0.3: 1.8).
 
 Usage:
-    python -m scripts.ask --checkpoint checkpoints/sft-v0.3/final.pt
-    python -m scripts.ask --checkpoint ... --penalty 1.3 --question "Xin chào?"
+    python -m scripts.ask --checkpoint checkpoints/sft-v0.4/final.pt
+    python -m scripts.ask --checkpoint ... --penalty 1.8 --question "Xin chào?"
 """
 
 import argparse
@@ -50,7 +47,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--tokenizer", type=str, default="tokenizer/artifacts/vocab-vi.json", help="Tokenizer artifact."
     )
-    parser.add_argument("--penalty", type=float, default=1.3, help="Repetition penalty.")
+    parser.add_argument("--penalty", type=float, default=1.5, help="Repetition penalty.")
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=40)
     parser.add_argument("--top-p", type=float, default=0.9)

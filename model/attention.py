@@ -12,7 +12,6 @@ from typing import Optional
 
 # TODO: Add Flash Attention 2 integration via `flash_attn` package
 # TODO: Implement rotary position embeddings (RoPE)
-# TODO: Add KV-cache support for efficient inference
 # TODO: Support grouped-query attention (GQA) for reduced KV memory
 
 
@@ -103,7 +102,6 @@ class CausalSelfAttention(nn.Module):
             Output tensor of shape (batch, seq_len, d_model).
 
         TODO: Apply RoPE to Q and K before computing attention scores.
-        TODO: Store updated K, V in kv_cache for autoregressive generation.
         """
         B, T, C = x.shape
 
