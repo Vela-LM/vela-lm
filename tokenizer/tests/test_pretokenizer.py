@@ -1,5 +1,8 @@
+import sys
+
 from tokenizer.pretokenizer import PreTokenizer
 
+sys.stdout.reconfigure(encoding="utf-8")
 pre = PreTokenizer()
 
 # Test 1: từ ngắn không đổi
