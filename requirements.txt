@@ -1,12 +1,8 @@
-torch
-transformers
-tokenizers
+torch>=2.0
+datasets
 fastapi
 uvicorn
+pydantic>=2
 requests
-beautifulsoup4
-lxml
-tqdm
-numpy
-datasets
-accelerate
+pytest
+# tùy chọn: wandb (log training khi config có wandb_project)
